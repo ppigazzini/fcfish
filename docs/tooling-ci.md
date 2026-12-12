@@ -144,7 +144,6 @@ does not carry the step, are both findings.
 | `tsan` | rebuilds `ENGINE_SOURCES` + the test binary under ThreadSanitizer and runs it | the thread pool's happens-before edges. Out of `parity`: its own build, roughly triples the suite. | [multithreading.md](multithreading.md) |
 | `tsan-search [depth] [threads]` | builds the **whole engine** under ThreadSanitizer and drives one `go` through the UCI front end | races in the SEARCH, which `tsan` cannot see, at a peak thread count it samples rather than assumes. | [multithreading.md](multithreading.md) |
 | `signature` | runs the default `bench` (a bare `engine bench` — the full position list at depth 13, `Hash 16`, one `ucinewgame`), compares the node total to [`../tools/signature.golden`](../tools/signature.golden) | that no edit changed search behaviour unintentionally | this page |
-| `net-roundtrip` | drives `export_net` and compares the exported file with the net in `resources/`, byte for byte | the .nnue **writer**, which every other gate is structurally blind to — nothing else in the battery reads what the engine WRITES. | [engine-eval.md](engine-eval.md) |
 | `speedtest-check` | drives `speedtest 1 8 1` and reads the report back | the `speedtest` command, every number in which is a property of the machine and so can never be a golden. | [shell.md](shell.md) |
 | `perft` | drives every row of [`../tools/perft.table`](../tools/perft.table) through the UCI front end | move generation totality, against counts that are facts about chess rather than a golden. | [engine-board.md](engine-board.md) |
 | `golden` | diffs each `tools/cases/*.uci` transcript against its `.golden` | the observable UCI surface, byte for byte after normalization. | [shell.md](shell.md) |
@@ -160,7 +159,7 @@ does not carry the step, are both findings.
 | `golden-audit` | drives every `tools/cases/*.uci` script through a PRISTINE upstream build and diffs against the committed golden | that each golden is upstream's bytes rather than a photograph of fcfish. **LOCAL**. | [shell.md](shell.md) |
 | `fingerprint` | profiles both engines under callgrind on one tree and asserts each group in [`../tools/fingerprint_groups.tsv`](../tools/fingerprint_groups.tsv) is CALLED as often here as upstream, except the groups argued in [`../tools/fingerprint_known.txt`](../tools/fingerprint_known.txt) | the ALGORITHM, which every other differential is blind to. **LOCAL**, ~50x slow, not in `parity`. | [performance.md](performance.md) |
 | `upstream-transcript` | drives both engines over [`../tools/cases/transcript/`](../tools/cases/transcript) and diffs the whole output | the UCI surface against the ORACLE, which `golden` structurally cannot do. **LOCAL**. | [shell.md](shell.md) |
-| `parity` | the aggregate | the twenty-four gates listed below it — every gate that runs on a bare toolchain, but not the differentials (`upstream-parity`, `golden-audit`, `fingerprint`) and not the LOCAL lanes | this page |
+| `parity` | the aggregate | the twenty-three gates listed below it — every gate that runs on a bare toolchain, but not the differentials (`upstream-parity`, `golden-audit`, `fingerprint`) and not the LOCAL lanes | this page |
 | `net` / `net-fetch` | name the `.nnue` this build expects and report whether it is present; fetch it into `resources/` and **sha256-verify** it | nothing — one reports and one fetches. The split is what keeps `build` off the network. | [engine-eval.md](engine-eval.md) |
 | `simd-scalar` | rebuilds with `FCFISH_SIMD_SCALAR` — every vector type and intrinsic compiled out — and re-asserts the anchor | that `simd.h`'s two implementations are value-identical. In `parity`. | [engine-eval.md](engine-eval.md) |
 | `lane-coverage` | every step `build.sh` dispatches must appear in a workflow, in `parity`, or in an excused list with a reason | that **a lane in no gate is not a lane** — a rule that was enforced by somebody remembering it until four differentials quietly stopped being lanes, `upstream-parity` (the finish line) among them. The excused list is the hole, so it expires in its own direction: a step excused that *does* run is reported as a stale excuse. In `parity` | this page |
@@ -261,8 +260,8 @@ do not remove the bound.**
 `parity` runs, in this order: `build`, `zone-check`, `fmt`, `docs-lint`, `shellcheck`,
 `cite-check`, `type-check`, `fixture-coverage`, `lane-coverage`, `golden-coverage`,
 `tools-smoke`, `test`,
-`signature`, `net-roundtrip`, `speedtest-check`, `simd-scalar`, `perft`, `golden`, `tb`,
-`malformed`, `attribution`, `frama-c`, `eva`, `wp`.
+`signature`, `speedtest-check`, `simd-scalar`, `perft`, `golden`, `tb`, `malformed`,
+`attribution`, `frama-c`, `eva`, `wp`.
 
 The last three are the Frama-C gates. Installing Frama-C and its SMT provers, the
 analyser setup they share, and how to extend them are in
@@ -281,13 +280,13 @@ on. Gating that would be fake parity. See [`../tools/GOLDEN_PROVENANCE.md`](../t
 ### A skipped gate is not a passing gate
 
 `fmt` exits 127 when no clang-format of the pinned major is installed and `shellcheck` when neither a
-pinned binary nor `uvx` is reachable; `signature`, `net-roundtrip` and
-`simd-scalar` do the same when no NNUE net is reachable. `parity` treats each as *skipped*, keeps
+pinned binary nor `uvx` is reachable; `signature` and `simd-scalar` do the same
+when no NNUE net is reachable. `parity` treats each as *skipped*, keeps
 going, and then **names every skipped gate in its summary line** — because
 "parity passed" printed over a silently absent linter, or over an anchor nobody
-actually checked, is exactly how a gate rots into decoration. Those five are the
-gates here that can be skipped; every other one runs on a bare toolchain with no
-net.
+actually checked, is exactly how a gate rots into decoration. Those four and the
+three Frama-C gates are the gates here that can be skipped; every other one runs on
+a bare toolchain with no net.
 
 **Narrowing is a third state, and it is not skipping.** A skipped gate ran
 nothing; a narrowed one ran what its inputs allowed and says which half it could
@@ -543,7 +542,7 @@ Runs on every push and PR, with eight jobs:
   is attributable to a commit rather than to a floating runner image.
 
   It fetches two RESOURCES first, and both are best effort by design: the NNUE net
-  (cached; without it `signature`, `net-roundtrip` and `simd-scalar` skip) and the
+  (cached; without it `signature` and `simd-scalar` skip) and the
   Syzygy tables, `tb-fetch 5` — the 26 KB 3-man set, without which `tb` and
   `malformed` narrow, and the 24 MB 5-man one that `tb-cursed` needs. Neither is
   this project's dependency to be held hostage by, so a mirror that is down costs
