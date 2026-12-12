@@ -521,7 +521,7 @@ Runs on every push and PR, with eight jobs:
   minute beats whitespace drift caught fifteen minutes in. clang-format is
   installed at the **same pinned major** as the compiler, because a different
   major reflows code that was clean under another one and the gate would flap.
-- **`zizmor`** — the workflows audited like the code: `uvx zizmor==1.33.0
+- **`zizmor`** — the workflows audited like the code: `uvx zizmor==1.33.1
   .github/`, with the job token for its online audits. It reads the lockfile and
   takes a tag it locks as pinned. Every checkout sets `persist-credentials: false`
   (no job pushes, and every clone here is of a public repository), and no `${{ }}`
@@ -529,7 +529,7 @@ Runs on every push and PR, with eight jobs:
   tree. [`../.github/dependabot.yml`](../.github/dependabot.yml) proposes action
   updates, and updates to the `uv.lock` the site builds from, weekly, seven days
   after a release, the setting zizmor's
-  `dependabot-cooldown` audit reads. Locally: `uvx zizmor==1.33.0 .github/`.
+  `dependabot-cooldown` audit reads. Locally: `uvx zizmor==1.33.1 .github/`.
 - **`actions-lock`** — every `uses:` names a release tag, and
   [`../.github/workflows/actions.lock`](../.github/workflows/actions.lock), which
   `gh actions-lock` writes, names the commit each tag resolved to when it was
