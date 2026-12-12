@@ -221,6 +221,9 @@ is deliberate and upstream's own: the reduction term costs mate finds when beta 
 in decisive range, and the stricter numeric margin is what an earlier version of the
 patch was reverted for lacking. Do not "tidy" it back into `value_is_loss`.
 
+A null move that fails low by less than 57 is a near miss: passing almost held beta,
+so a real move likely does, and the rest of the node searches one ply shallower.
+
 The null move **publishes sentinel history pages** before recursing:
 `ss->current_move` becomes `MOVE_NULL` and both continuation pointers become the
 base pages. Without that, the six-ply continuation walk would score a phantom move
