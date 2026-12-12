@@ -158,39 +158,39 @@ Value to_corrected_static_eval(Value v, int cv) {
 
 int futility_margin(
   int depth, bool tt_hit, bool improving, bool opponent_worsening, int correction_value) {
-    const int capped = 45 + depth * 4 < 85 ? 45 + depth * 4 : 85;
+    const int capped = 45 + depth * 4 < 87 ? 45 + depth * 4 : 87;
     const int futility_mult = capped - 20 * (int) (!tt_hit);
     const int imp = (int) improving;
     const int opp = (int) opponent_worsening;
     const int abs_corr = correction_value < 0 ? -correction_value : correction_value;
-    return futility_mult * depth - (2789 * imp + 335 * opp) * futility_mult / 1024
-         + abs_corr / 198435;
+    return futility_mult * depth - (2790 * imp + 316 * opp) * futility_mult / 1024
+         + abs_corr / 187260;
 }
 
-// A 661/363 blend of beta and eval, both weights summing to 1024. WP proves the result
-// stays inside the Value band and -wp-rte proves 661*beta + 363*eval does not overflow int
+// A 702/322 blend of beta and eval, both weights summing to 1024. WP proves the result
+// stays inside the Value band and -wp-rte proves 702*beta + 322*eval does not overflow int
 // for beta and eval in that band.
 /*@ requires -VALUE_INFINITE <= beta <= VALUE_INFINITE;
     requires -VALUE_INFINITE <= eval <= VALUE_INFINITE;
     assigns \nothing;
     ensures -VALUE_INFINITE <= \result <= VALUE_INFINITE;
 */
-int futility_return(int beta, int eval) { return (661 * beta + 363 * eval) / 1024; }
+int futility_return(int beta, int eval) { return (702 * beta + 322 * eval) / 1024; }
 
 // The razor margin grows linearly with the depth. WP proves the exact value and, via
-// -wp-rte, that 342 * depth does not overflow int for a search depth in [0, MAX_PLY].
+// -wp-rte, that 339 * depth does not overflow int for a search depth in [0, MAX_PLY].
 /*@ requires 0 <= depth <= MAX_PLY;
     assigns \nothing;
-    ensures \result == 342 * depth;
-    ensures 0 <= \result <= 342 * MAX_PLY;
+    ensures \result == 339 * depth;
+    ensures 0 <= \result <= 339 * MAX_PLY;
 */
-int razor_margin(int depth) { return 342 * depth; }
+int razor_margin(int depth) { return 339 * depth; }
 
 int null_move_threshold(int beta, int depth, bool improving) {
-    return beta - 13 * depth - 47 * (int) improving + 365;
+    return beta - 13 * depth - 46 * (int) improving + 390;
 }
 
-// The null-move reduction is 7 plus a third of the depth, plus one ply for every 256 the
+// The null-move reduction is 7 plus a third of the depth, plus one ply for every 261 the
 // static eval clears beta by, clamped to half the ply so a large excess near the root
 // cannot reduce the verification away (search.cpp:1040). WP proves the exact value and
 // the bound for a depth and a ply in [0, MAX_PLY] with both values inside the Value
@@ -202,22 +202,22 @@ int null_move_threshold(int beta, int depth, bool improving) {
     requires -VALUE_INFINITE <= beta <= VALUE_INFINITE;
     assigns \nothing;
     ensures \result == 7 + depth / 3
-                       + ((static_eval - beta) / 256 < 0           ? 0
-                          : (static_eval - beta) / 256 > ply / 2 ? ply / 2
-                                                                 : (static_eval - beta) / 256);
+                       + ((static_eval - beta) / 261 < 0           ? 0
+                          : (static_eval - beta) / 261 > ply / 2 ? ply / 2
+                                                                 : (static_eval - beta) / 261);
     ensures 7 + depth / 3 <= \result <= 7 + MAX_PLY / 3 + MAX_PLY / 2;
 */
 int null_move_reduction(int depth, int static_eval, int beta, int ply) {
-    const int excess = (static_eval - beta) / 256;
+    const int excess = (static_eval - beta) / 261;
     const int cap = ply / 2;
     return 7 + depth / 3 + (excess < 0 ? 0 : excess > cap ? cap : excess);
 }
 
 int nmp_min_ply_of(int ply, int depth, int r) { return ply + 3 * (depth - r) / 4; }
 
-int probcut_beta(int beta, bool improving) { return beta + 241 - 64 * (int) improving; }
+int probcut_beta(int beta, bool improving) { return beta + 242 - 66 * (int) improving; }
 
-int probcut_beta_deep(int beta) { return beta + 428; }
+int probcut_beta_deep(int beta) { return beta + 404; }
 
 // ---- Step 16 -----------------------------------------------------------
 
@@ -232,48 +232,48 @@ int move_count_limit(int depth, bool improving) {
     return (3 + depth * depth) / (2 - (int) improving);
 }
 
-int history_prune_threshold(int depth) { return -4136 * depth; }
+int history_prune_threshold(int depth) { return -4346 * depth; }
 
 int lmr_divisor(int depth) {
     const int d = depth < 16 ? depth : 16;
-    return 3000 + 7 * (d - 8) * (d - 8);
+    return 2989 + 6 * (d - 9) * (d - 8);
 }
 
 int quiet_futility_value(int static_eval, int lmr_depth, bool eval_gt_alpha) {
-    return static_eval + 119 * lmr_depth + 90 * (int) eval_gt_alpha + 164;
+    return static_eval + 112 * lmr_depth + 86 * (int) eval_gt_alpha + 152;
 }
 
-int quiet_see_margin(int lmr_depth) { return 23 * lmr_depth * lmr_depth; }
+int quiet_see_margin(int lmr_depth) { return 25 * lmr_depth * lmr_depth; }
 
 int capture_futility_value(int static_eval, int lmr_depth, int piece_val, int capt_hist) {
-    return static_eval + 234 + 247 * lmr_depth + piece_val + 134 * capt_hist / 1024;
+    return static_eval + 234 + 238 * lmr_depth + piece_val + 117 * capt_hist / 1024;
 }
 
 // upstream e4a635486: drop the max(.., 0) clamp.
-int capture_see_margin(int depth, int capt_hist) { return 177 * depth + capt_hist * 34 / 1024; }
+int capture_see_margin(int depth, int capt_hist) { return 173 * depth + capt_hist * 33 / 1024; }
 
 // ---- Step 16 -----------------------------------------------------------
 
-// Share abs(correctionValue)/198368 between both singular margins.
+// Share abs(correctionValue)/201447 between both singular margins.
 static int corr_val_adj(int correction_value) {
     const int a = correction_value < 0 ? -correction_value : correction_value;
-    return a / 198368;
+    return a / 201447;
 }
 
 int singular_beta(int tt_value, bool ttpv_and_not_pv, int depth) {
-    return tt_value - (59 + 66 * (int) ttpv_and_not_pv) * depth / 63;
+    return tt_value - (947 * depth + 970 * (int) ttpv_and_not_pv * depth) / 1024;
 }
 
 int singular_double_margin(
   bool pv_node, bool not_tt_capture, int correction_value, int tt_move_history, bool ply_gt_root) {
-    return -2 + 204 * (int) pv_node - 152 * (int) not_tt_capture - corr_val_adj(correction_value)
-         - 1175 * tt_move_history / 114178 - (int) ply_gt_root * 38;
+    return -2 + 191 * (int) pv_node - 161 * (int) not_tt_capture - corr_val_adj(correction_value)
+         - 383 * tt_move_history / 32768 - (int) ply_gt_root * 37;
 }
 
 int singular_triple_margin(
   bool pv_node, bool not_tt_capture, bool ttpv, int correction_value, bool ply_gt_root) {
-    return 70 + 279 * (int) pv_node - 188 * (int) not_tt_capture + 81 * (int) ttpv
-         - corr_val_adj(correction_value) - (int) ply_gt_root * 43;
+    return 70 + 267 * (int) pv_node - 198 * (int) not_tt_capture + 79 * (int) ttpv
+         - corr_val_adj(correction_value) - (int) ply_gt_root * 42;
 }
 
 // ---- Step 18 ------------------------------------------------------
@@ -305,23 +305,23 @@ const uint16_t *search_reductions_table(void) {
 int reduction_of(const uint16_t *reductions, int depth, int move_number, bool improving) {
     const int reduction_scale = reductions[depth] * reductions[move_number];
     // Scale the not-improving term by the flag rather than selecting on it, exactly
-    // as upstream writes `!i * reductionScale * 197 / 512` (search.cpp:1857): the
+    // as upstream writes `!i * reductionScale * 193 / 512` (search.cpp:1902): the
     // conditional form compiles to a branch inlined into the move loop, and
     // `improving` is not predictable from the branch address alone.
-    return reduction_scale + (int) !improving * reduction_scale * 197 / 512 + 948;
+    return reduction_scale + (int) !improving * reduction_scale * 193 / 512 + 961;
 }
 
 int lmr_ttpv_reduction(bool pv_node, bool value_gt_alpha, bool depth_ge, bool cut_node) {
-    return 3023 + (int) pv_node * 1004 + (int) value_gt_alpha * 885
-         + (int) depth_ge * (816 + (int) cut_node * 940);
+    return 3188 + (int) pv_node * 986 + (int) value_gt_alpha * 889
+         + (int) depth_ge * (834 + (int) cut_node * 933);
 }
 
 int lmr_corr_reduction(int correction_value) {
     const int a = correction_value < 0 ? -correction_value : correction_value;
-    return a / 26310;
+    return a / 25622;
 }
 
-int lmr_stat_score_reduction(int stat_score) { return stat_score * 439 / 4096; }
+int lmr_stat_score_reduction(int stat_score) { return stat_score * 429 / 4096; }
 
 // Scale the reduction by how far alpha sits from the static eval. The result is
 // SIGNED and is added to r, where a larger r searches shallower: a node whose eval
@@ -332,10 +332,10 @@ int lmr_alpha_gap_reduction(int alpha, int eval) {
     return 3 * (gap < -64 ? -64 : gap > 96 ? 96 : gap);
 }
 
-int lmr_all_node_scale(int r, int depth) { return r * 276 / (256 * depth + 268); }
+int lmr_all_node_scale(int r, int depth) { return r * 268 / (256 * depth + 286); }
 
 int capture_stat_score(int piece_val, int capture_hist) {
-    return 873 * piece_val / 128 + capture_hist;
+    return (973 * piece_val + 124 * capture_hist) / 128;
 }
 
 // Upstream reweighted this from `2*main + cont0 + cont1` to a /1024 blend
@@ -343,59 +343,59 @@ int capture_stat_score(int piece_val, int capture_hist) {
 // adjustment -- but it is a division now, and dropping it would silently scale
 // every reduction by 1024.
 int quiet_stat_score(int main_hist, int cont0, int cont1) {
-    return (2252 * main_hist + 1126 * cont0 + 1093 * cont1) / 1024;
+    return (2236 * main_hist + 1160 * cont0 + 1082 * cont1) / 1024;
 }
 
 // ---- post-loop bonuses -------------------------------------------------
 
-// A tt-move penalty that deepens with depth: always at most -421, and -wp-rte proves
-// 110*depth does not overflow for a search depth in [0, MAX_PLY].
+// A tt-move penalty that deepens with depth: always at most -396, and -wp-rte proves
+// 102*depth does not overflow for a search depth in [0, MAX_PLY].
 /*@ requires 0 <= depth <= MAX_PLY;
     assigns \nothing;
-    ensures -27481 <= \result <= -421;
+    ensures -25488 <= \result <= -396;
 */
-int tt_move_history_depth_bonus(int depth) { return -421 - 110 * depth; }
+int tt_move_history_depth_bonus(int depth) { return -396 - 102 * depth; }
 
 // A reward when the best move was the tt move, a penalty otherwise -- one of two values.
 /*@ assigns \nothing;
-    ensures \result == 918 || \result == -747;
+    ensures \result == 948 || \result == -786;
 */
-int tt_move_history_match_bonus(bool best_is_tt) { return best_is_tt ? 918 : -747; }
+int tt_move_history_match_bonus(bool best_is_tt) { return best_is_tt ? 948 : -786; }
 
 // The prior bonus is floored at 0, so it can only ever reward, never punish. WP proves
 // the result is non-negative; -wp-rte proves the sum does not overflow for a search
 // depth in [0, MAX_PLY] (the bool flags are 0/1, so their terms are bounded, and
-// prev_stat_score / 98 stays well inside int for any prev_stat_score).
+// prev_stat_score / 109 stays well inside int for any prev_stat_score).
 /*@ requires 0 <= depth <= MAX_PLY;
     assigns \nothing;
     ensures \result >= 0;
 */
 int prior_bonus_scale(
-  int prev_stat_score, int depth, bool prev_movecount_gt9, bool cond_a, bool cond_b) {
-    const int capped = 59 * depth < 420 ? 59 * depth : 420;
-    const int s = -241 - prev_stat_score / 98 + capped + 186 * (int) prev_movecount_gt9
-                + 142 * (int) cond_a + 159 * (int) cond_b;
+  int prev_stat_score, int depth, bool prev_movecount_gt8, bool cond_a, bool cond_b) {
+    const int capped = 59 * depth < 431 ? 59 * depth : 431;
+    const int s = -235 - prev_stat_score / 109 + capped + 200 * (int) prev_movecount_gt8
+                + 152 * (int) cond_a + 153 * (int) cond_b;
     return s > 0 ? s : 0;
 }
 
-// The scaled-bonus base is capped at 1337, and bottoms at -85 (depth 0), so it stays in
-// [-85, 1337]. WP proves the bound and, via -wp-rte, that 150*depth does not overflow
+// The scaled-bonus base is capped at 1217, and bottoms at -83 (depth 0), so it stays in
+// [-83, 1217]. WP proves the bound and, via -wp-rte, that 148*depth does not overflow
 // for a search depth in [0, MAX_PLY].
 /*@ requires 0 <= depth <= MAX_PLY;
     assigns \nothing;
-    ensures -85 <= \result <= 1337;
+    ensures -83 <= \result <= 1217;
 */
 int prior_scaled_bonus_base(int depth) {
-    const int v = 150 * depth - 85;
-    return v < 1337 ? v : 1337;
+    const int v = 148 * depth - 83;
+    return v < 1217 ? v : 1217;
 }
 
-int prior_conthist_scale(int scaled_bonus) { return scaled_bonus * 263 / 16384; }
-int prior_mainhist_scale(int scaled_bonus) { return scaled_bonus * 215 / 32768; }
-int prior_pawnhist_scale(int scaled_bonus) { return scaled_bonus * 324 / 8192; }
+int prior_conthist_scale(int scaled_bonus) { return scaled_bonus * 286 / 16384; }
+int prior_mainhist_scale(int scaled_bonus) { return scaled_bonus * 212 / 32768; }
+int prior_pawnhist_scale(int scaled_bonus) { return scaled_bonus * 329 / 8192; }
 
-// The bonus is `raw`, clamped to [-256, 256], scaled by 1061/1024, so it lands in
-// [-265, 265] -- well inside CORRECTION_HISTORY_LIMIT (1024), the band the correction
+// The bonus is `raw`, clamped to [-256, 256], scaled by 1057/1024, so it lands in
+// [-264, 264] -- well inside CORRECTION_HISTORY_LIMIT (1024), the band the correction
 // tables clamp to. WP proves that bound and, via -wp-rte, that the eval_delta*depth*w
 // intermediate does not overflow int: eval_delta is a value difference (at most twice
 // VALUE_INFINITE) and depth a search depth (at most MAX_PLY), so the product stays
@@ -403,31 +403,32 @@ int prior_pawnhist_scale(int scaled_bonus) { return scaled_bonus * 324 / 8192; }
 /*@ requires -2 * VALUE_INFINITE <= eval_delta <= 2 * VALUE_INFINITE;
     requires 0 <= depth <= MAX_PLY;
     assigns \nothing;
-    ensures -265 <= \result <= 265;
+    ensures -264 <= \result <= 264;
 */
 int correction_history_bonus(int eval_delta, int depth, bool has_best_move) {
-    const int w = has_best_move ? 12 : 18;
+    const int w = has_best_move ? 12 : 19;
     const int raw = eval_delta * depth * w / 128;
     const int clamped = raw < -256 ? -256 : raw > 256 ? 256 : raw;
-    return 1061 * clamped / 1024;
+    return 1057 * clamped / 1024;
 }
 
 int multicut_correction_bonus(int eval_delta) {
-    const int raw = eval_delta * 664 / 1024;
+    const int raw = eval_delta * 704 / 1024;
     const int limit = CORRECTION_HISTORY_LIMIT / 4;
-    return raw < -limit ? -limit : raw > limit ? limit : raw;
+    const int clamped = raw < -limit ? -limit : raw > limit ? limit : raw;
+    return 1098 * clamped / 1024;
 }
 
 int correction_value_blend(
   int pcv, int micv, int wnpcv, int bnpcv, int cch2, int cch4, int cch6, bool m_ok) {
-    const int cntcv = m_ok ? 7885 * (cch2 + cch4) + 6307 * cch6 : 80695;
-    return 13806 * pcv + 9512 * micv + 11615 * (wnpcv + bnpcv) + cntcv;
+    const int cntcv = m_ok ? 8335 * cch2 + 8337 * cch4 + 6237 * cch6 : 76511;
+    return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
 }
 
 int eval_diff(int prev_static_eval, int static_eval) {
     const int raw = -(prev_static_eval + static_eval);
-    const int hi = raw < 194 ? raw : 194;
-    return (hi > -189 ? hi : -189) + 60;
+    const int hi = raw < 177 ? raw : 177;
+    return (hi > -191 ? hi : -191) + 60;
 }
 
 // ---- qsearch blends ----------------------------------------------------
@@ -441,7 +442,7 @@ int eval_diff(int prev_static_eval, int static_eval) {
     ensures -VALUE_INFINITE <= \result <= VALUE_INFINITE;
 */
 int qsearch_stand_pat_blend(int best_value, int beta) {
-    return (441 * best_value + 583 * beta) / 1024;
+    return (478 * best_value + 546 * beta) / 1024;
 }
 
 /*@ requires -VALUE_INFINITE <= best_value <= VALUE_INFINITE;
@@ -450,26 +451,26 @@ int qsearch_stand_pat_blend(int best_value, int beta) {
     ensures -VALUE_INFINITE <= \result <= VALUE_INFINITE;
 */
 int qsearch_fail_high_blend(int best_value, int beta) {
-    return (462 * best_value + 562 * beta) / 1024;
+    return (482 * best_value + 542 * beta) / 1024;
 }
 
-// The qsearch futility base adds a fixed 306 to the static eval. WP proves, via -wp-rte,
+// The qsearch futility base adds a fixed 316 to the static eval. WP proves, via -wp-rte,
 // that the sum does not overflow int for a static eval in the Value band.
 /*@ requires -VALUE_INFINITE <= static_eval <= VALUE_INFINITE;
     assigns \nothing;
-    ensures static_eval + 306 == \result;
+    ensures static_eval + 316 == \result;
 */
-int qsearch_futility_base(int static_eval) { return static_eval + 306; }
+int qsearch_futility_base(int static_eval) { return static_eval + 316; }
 
 // ---- aspiration --------------------------------------------------------
 
 int aspiration_initial_delta(size_t thread_idx, int mean_squared_score) {
     const int tmod = (int) (thread_idx % 8);
     const int abs_mss = mean_squared_score < 0 ? -mean_squared_score : mean_squared_score;
-    return 5 + tmod + abs_mss / 10193;
+    return 5 + tmod + abs_mss / 11172;
 }
 
-int aspiration_delta_grow(int delta) { return delta + 47 * delta / 128; }
+int aspiration_delta_grow(int delta) { return delta + 49 * delta / 128; }
 
 // ---- board predicates --------------------------------------------------
 
@@ -539,19 +540,19 @@ static inline PieceType hist_piece_type_on(const Position *pos, Square s) {
 
 // Scale the quiet-history bonus (update_quiet_histories). Each is bonus * N / 1024
 // with toward-zero division; the pawn-history scale picks its weight by sign.
-static inline int quiet_low_ply_scale(int bonus) { return bonus * 712 / 1024; }
-static inline int quiet_cont_scale(int bonus) { return bonus * 750 / 1024; }
+static inline int quiet_low_ply_scale(int bonus) { return bonus * 734 / 1024; }
+static inline int quiet_cont_scale(int bonus) { return bonus * 795 / 1024; }
 
 static inline int quiet_pawn_scale(int bonus) {
-    const int weight = bonus > -4 ? 1104 : 459;
+    const int weight = bonus > -5 ? 1056 : 423;
     return bonus * weight / 1024;
 }
 
 // Compute the base stat bonus/malus applied at the end of search() when a
 // bestMove is found (update_all_stats).
 static inline int stat_bonus(int depth, bool is_tt_move, int prev_stat_score) {
-    const int base = 133 * depth - 81;
-    return (base < 1487 ? base : 1487) + 364 * (int) is_tt_move + prev_stat_score / 28;
+    const int base = 133 * depth - 85;
+    return (base < 1379 ? base : 1379) + 378 * (int) is_tt_move + 38 * prev_stat_score / 1024;
 }
 
 // The malus is bounded above by 2244 -- well inside the [-D, D] band every history
@@ -569,7 +570,7 @@ static inline int stat_malus(int depth) {
 
 // Index the continuation-history positive-consistency multipliers by the running
 // positive_count in search_update_continuation_histories.
-static const int CmhcMultipliers[6] = { 94, 103, 110, 106, 119, 126 };
+static const int CmhcMultipliers[6] = { 95, 98, 113, 108, 123, 119 };
 
 typedef struct {
     int i;  // plies back from the walk's base
@@ -577,7 +578,7 @@ typedef struct {
 } ConthistBonus;
 
 static const ConthistBonus ConthistBonuses[5] = {
-    { 1, 520 }, { 2, 390 }, { 3, 145 }, { 4, 251 }, { 6, 209 },
+    { 1, 511 }, { 2, 345 }, { 3, 151 }, { 4, 257 }, { 6, 203 },
 };
 
 // Fold the weight and the consistency multiplier into ONE u16 scale.
@@ -592,8 +593,8 @@ static const ConthistBonus ConthistBonuses[5] = {
 //
 // A u16 scale restores the proof soundly. It bounds the multiplier at 65535 where
 // an `int` bounds it only at INT_MAX, so a caller that bounds the bonus bounds the
-// quotient: |bonus * scale / 65536| <= |bonus|. The widest entry is 520 * 126 =
-// 65520, so the fold costs no range.
+// quotient: |bonus * scale / 65536| <= |bonus|. The widest entry is 511 * 123 =
+// 62853, so the fold costs no range.
 //
 // THE PRODUCTS ARE WRITTEN OUT, and that is a portability requirement rather than
 // a preference: building this table by subscripting the two arrays above is an
@@ -613,11 +614,11 @@ static const ConthistBonus ConthistBonuses[5] = {
 // what `47be34c5` fixed; the speed it bought was undefined behaviour rather than
 // work avoided.
 static const uint16_t ConthistScale[5][6] = {
-    { 48880, 53560, 57200, 55120, 61880, 65520 },  // 520
-    { 36660, 40170, 42900, 41340, 46410, 49140 },  // 390
-    { 13630, 14935, 15950, 15370, 17255, 18270 },  // 145
-    { 23594, 25853, 27610, 26606, 29869, 31626 },  // 251
-    { 19646, 21527, 22990, 22154, 24871, 26334 },  // 209
+    { 48545, 50078, 57743, 55188, 62853, 60809 },  // 511
+    { 32775, 33810, 38985, 37260, 42435, 41055 },  // 345
+    { 14345, 14798, 17063, 16308, 18573, 17969 },  // 151
+    { 24415, 25186, 29041, 27756, 31611, 30583 },  // 257
+    { 19285, 19894, 22939, 21924, 24969, 24157 },  // 203
 };
 
 // Report whether every entry above is still the product the two arrays name.
@@ -757,25 +758,25 @@ void search_update_all_stats(SearchCtx *ctx,
     const bool capture_best = search_capture_stage(pos, best_move);
 
     if (!capture_best) {
-        search_update_quiet_histories(ctx, pos, ss, best_move, bonus * 899 / 1024);
+        search_update_quiet_histories(ctx, pos, ss, best_move, bonus * 903 / 1024);
 
-        int actual_malus = malus * 1159 / 1024;
+        int actual_malus = malus * 1168 / 1024;
         for (size_t i = 0; i < n_quiets; ++i) {
-            actual_malus = actual_malus * 921 / 1024;
+            actual_malus = actual_malus * 922 / 1024;
             search_update_quiet_histories(ctx, pos, ss, quiets[i], -actual_malus);
         }
     } else {
         const Piece moved_pc = piece_on(pos, move_from(best_move));
         const Square to = move_to(best_move);
         stats_update(capture_entry(h, moved_pc, to, hist_piece_type_on(pos, to)),
-                     bonus * 1427 / 1024, HIST_LIMIT_CAPTURE);
+                     bonus * 1423 / 1024, HIST_LIMIT_CAPTURE);
     }
 
     if (prev_sq != SQ_NONE && (ss - 1)->move_count == 1 + (int) (ss - 1)->tt_hit
         && captured_piece(pos) == NO_PIECE) {
         // Walk from (ss - 1), as upstream's update_continuation_histories(ss - 1, ...).
         search_update_continuation_histories(ss - 1, piece_on(pos, prev_sq), prev_sq,
-                                             -malus * 713 / 1024);
+                                             -malus * 704 / 1024);
     }
 
     for (size_t j = 0; j < n_captures; ++j) {
@@ -783,7 +784,7 @@ void search_update_all_stats(SearchCtx *ctx,
         const Piece moved_pc = piece_on(pos, move_from(move));
         const Square to = move_to(move);
         stats_update(capture_entry(h, moved_pc, to, hist_piece_type_on(pos, to)),
-                     -malus * 1489 / 1024, HIST_LIMIT_CAPTURE);
+                     -malus * 1380 / 1024, HIST_LIMIT_CAPTURE);
     }
 }
 
