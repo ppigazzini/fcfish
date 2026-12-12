@@ -755,6 +755,8 @@ void search_update_all_stats(SearchCtx *ctx,
     const uint64_t bu = (uint64_t) (int64_t) bonus;
     bonus = (int32_t) (uint32_t) (bu + bu * n / 256);
 
+    // Key every capture's history on whether the enemy attacks its target square.
+    const Bitboard threats = threats_by(pos, ALL_PIECES);
     const bool capture_best = search_capture_stage(pos, best_move);
 
     if (!capture_best) {
@@ -768,7 +770,8 @@ void search_update_all_stats(SearchCtx *ctx,
     } else {
         const Piece moved_pc = piece_on(pos, move_from(best_move));
         const Square to = move_to(best_move);
-        stats_update(capture_entry(h, moved_pc, to, hist_piece_type_on(pos, to)),
+        stats_update(capture_entry(h, moved_pc, to, (threats & square_bb(to)) != 0,
+                                   hist_piece_type_on(pos, to)),
                      bonus * 1423 / 1024, HIST_LIMIT_CAPTURE);
     }
 
@@ -783,7 +786,8 @@ void search_update_all_stats(SearchCtx *ctx,
         const Move move = captures[j];
         const Piece moved_pc = piece_on(pos, move_from(move));
         const Square to = move_to(move);
-        stats_update(capture_entry(h, moved_pc, to, hist_piece_type_on(pos, to)),
+        stats_update(capture_entry(h, moved_pc, to, (threats & square_bb(to)) != 0,
+                                   hist_piece_type_on(pos, to)),
                      -malus * 1380 / 1024, HIST_LIMIT_CAPTURE);
     }
 }
