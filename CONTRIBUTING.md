@@ -40,7 +40,7 @@ its sibling. Run it unpiped, or redirect and test `$?`.
   `./build.sh tsan-search` for the search itself. A race does not have to fire to
   be there.
 
-All twenty, in the order `parity` runs them. The first seven are static — they
+All twenty-three, in the order `parity` runs them. The first seven are static — they
 read the tree rather than run the engine, so they fail in seconds:
 
 | Gate | Asserts |
@@ -64,6 +64,10 @@ read the tree rather than run the engine, so they fail in seconds:
 | `golden` | the UCI case outputs match `tools/*.golden` |
 | `tb` | Syzygy discovery and the root probe match `tools/tb.golden` |
 | `malformed` | a crafted or mutated tablebase file is refused or absorbed, under ASan+UBSan |
+| `attribution` | `AUTHORS` past its header rule is upstream's own list at the pin |
+| `frama-c` | the whole `SOURCES` set parses and typechecks as one C17 program to the analyser, not just to clang |
+| `eva` | runtime safety **and** codec correctness of the board-layer pure helpers |
+| `wp` | the ACSL contracts on the non-bitwise arithmetic helpers, proved symbolically over every input |
 
 A gate whose **tool** is missing exits 127; `parity` names it as SKIPPED and does
 not claim it passed. A skipped gate proves nothing — install the tool before
