@@ -24,9 +24,12 @@ Stockfish disagree, Stockfish wins.
 ## Build
 
 Requires **clang with C17 support** and bash. No build system, no dependencies.
+The NNUE net is a runtime input, not a build product: without it the engine exits
+at its first search.
 
 ```
 ./build.sh              # build the engine (-O3) -> build/fcfish
+./build.sh net-fetch    # download + sha256-verify the NNUE net -> resources/
 ./build.sh test         # unit + property suite, ASan+UBSan
 ./build.sh bench        # run the benchmark and print the node signature
 ./build.sh parity       # the full in-repo gate battery

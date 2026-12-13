@@ -11,41 +11,37 @@ Audience: engine contributors. The search's use of these APIs is in
 ## Where this zone stands
 
 The board zone is the closest to done of the three: perft is green on the
-reference set, the slider lookup is upstream's magic-bitboard one, the Zobrist
-tables are drawn upstream's way, and the per-move threat deltas the NNUE feature
-set consumes are recorded on every make and unmake.
+reference set, the Zobrist tables are drawn upstream's way, and the per-move
+threat deltas the NNUE feature set consumes are recorded on every make. The
+slider lookup is not yet upstream's: upstream runs hyperbola quintessence at every
+tier, and this zone runs it only for the paired lookup at avx2 and above, with
+magic bitboards everywhere else (see *Slider attacks* below).
 
-**Wired into the binary** ([`../build.sh`](../build.sh) `SOURCES`):
+**Wired into the binary** ([`../build.sh`](../build.sh) `SOURCES`, and
+`ENGINE_SOURCES` beside it), all thirteen:
 [`bitboard.c`](../src/engine/board/bitboard.c),
 [`attacks.c`](../src/engine/board/attacks.c),
 [`repetition.c`](../src/engine/board/repetition.c),
 [`threats.c`](../src/engine/board/threats.c),
+[`zobrist.c`](../src/engine/board/zobrist.c),
+[`state_list.c`](../src/engine/board/state_list.c),
+[`legality.c`](../src/engine/board/legality.c),
+[`fen.c`](../src/engine/board/fen.c),
 [`position.c`](../src/engine/board/position.c),
+[`board_props.c`](../src/engine/board/board_props.c),
+[`score.c`](../src/engine/board/score.c),
 [`movegen.c`](../src/engine/board/movegen.c),
 [`uci_move.c`](../src/engine/board/uci_move.c).
 
-**M1's module split is done.** `zobrist.c`, `state_list.c`, `legality.c` and
-`fen.c` are all in `SOURCES` and own their behaviour; `position.c` no longer
-carries a second copy of any of it.
+`fen.c` owns `pos_fen` and `pos_pretty`; `legality.c` owns `pos_legal`,
+`pos_gives_check` and `see_ge`; `zobrist.c` owns the key tables, which
+`position_init` fills by calling `zobrist_init`. `pos_set` and `pos_set_reason`,
+whose reason strings `tools/errors.golden` pins, stay in `position.c`, because the
+decode helpers they share with `pos_do_move` — `set_extra_bitboards`,
+`slider_blockers`, `compute_key` — are `static` there and have no header of their
+own.
 
-Three extracted modules were **deleted** rather than wired, each superseded by
-live code: `position_query.c` and `position_snapshot.c` duplicated queries
-[`board_props.c`](../src/engine/board/board_props.c) already owns, and
-`fen_parse.c` was a second FEN parser with no `pos_set_reason` — the entry the
-shell needs and whose reason string `tools/errors.golden` pins. `position.c`
-keeps the decode side until its shared helpers (`set_extra_bitboards`,
-`slider_blockers`, `compute_key`, used by both `pos_set` and `pos_do_move`) get a
-header of their own.
-
-**Those extractions are wired, not merely on disk.** `position.c` no longer carries
-a second copy of `pos_fen`, `pos_pretty` or `pos_legal` — those live in `fen.c` and
-`legality.c` now — and it draws its Zobrist tables by calling `zobrist_init` rather
-than generating its own. `pos_set` stays in `position.c`, which keeps the decode
-helpers (`set_extra_bitboards`, `slider_blockers`, `compute_key`) it shares with
-`pos_do_move`. The split landed as one commit that deleted from `position.c` as it
-added to `SOURCES`, so the tree was buildable at every step.
-
-The Zobrist draw is the load-bearing subtlety the split had to preserve:
+The Zobrist draw is the load-bearing subtlety:
 `zobrist_init` draws for the twelve real pieces only, skipping the two encoding
 gaps, because drawing all fourteen would shift every key from `B_PAWN` onward off
 upstream's table. See *Zobrist* below for why that distinction is the load-bearing
@@ -154,36 +150,50 @@ to detect double check without a popcount.
 [`attacks.c`](../src/engine/board/attacks.c) own the slider lookup and the derived
 square-pair geometry.
 
-**Upstream switches slider ALGORITHM at avx2, and so does this zone.** The gate is
-`attacks.h:35` upstream (`#elif defined(USE_AVX512ICL)` … `USE_DUAL_HYPERBOLA_QUINT`)
-and `__AVX2__` here. Getting this wrong is not a micro-optimisation: the port ran the
-magic path at every tier for its whole life, which is upstream's *pre-avx2* code, and
-that single omission accounted for the per-node deficit tracking the ISA tier — near
-parity at sse41, where both engines use magics, and 8–14% above it.
+**This zone switches slider ALGORITHM at `__AVX2__`; upstream does not switch at
+all.** Upstream runs hyperbola quintessence at every tier and carries no magic
+tables (`821e0960b`, "Hyperbola quintessence on all platforms, retire magics"):
+`USE_AVX2` (`attacks.h:75`) selects only the vector spelling of the same algorithm
+over the scalar one (`attacks.h:121`), and its single-slider `attacks_bb` is
+`both_attacks_bb` with the unwanted half discarded (`attacks.h:257`). Here
+`both_attacks_bb` runs hyperbola quintessence at avx2 and above, and the magic
+tables answer everything else: both sliders below avx2, and every single-slider
+`attacks_bb` at every tier. That remainder is unported — upstream `821e0960b` and
+`6d8ba9517` — and what it costs against the pin is unmeasured;
+[performance.md](performance.md)'s spine comparison is the instrument that would
+price it.
 
 ### At avx2 and above: dual hyperbola quintessence
 
-`both_attacks_bb(s, occupied)` returns **both** ray sets in one pass. A 32-byte
-`DualMagic` per square holds the file, diagonal and antidiagonal masks; one 256-bit
-load, one subtract, one byte-reversed subtract and an xor produce all three rays
-together, and the rank — the one direction the byte reversal cannot serve, because a
-rank's eight squares share a byte — comes from a 256-entry lookup.
+`both_attacks_bb(s, occupied)` returns **both** ray sets in one pass. A 64-byte
+`DualMagic` per square leads with its file, diagonal, rank and antidiagonal masks as
+one 32-byte quad; one 256-bit load, one subtract, one byte-reversed subtract and an
+xor produce the file and both diagonals together. The rank — the one direction a
+byte reversal cannot serve, because a rank's eight squares share a byte — comes from
+`RankAttacks`, 64 entries per file indexed by the rank's six inner squares, except
+under `__GFNI__`, where a bit reversal inside each byte lets the rank lane compute
+it too. Upstream's `DualMagic` is 32 bytes and always reads the rank from its table
+(`attacks.h:52`, `:73`).
 
-The whole slider dataset is **3 KiB and L1-resident**. The magic path's is **841 KiB**
-(`RookTable[0x19000] + BishopTable[0x1480]`) walked at random. Upstream does not even
-compile its magic tables in this configuration (`attacks.cpp:28`).
+The dual dataset is **4.5 KiB and L1-resident** — 64 `DualMagic`s of 64 bytes plus
+the 512-byte `RankAttacks` — against upstream's 2.5 KiB. The magic path's is
+**841 KiB** (`RookTable[0x19000] + BishopTable[0x1480]`) walked at random.
 
-Five sites want both sets and take the dual call, matching upstream exactly:
-`threats_update_piece` (`position.cpp:1203`), `set_extra_bitboards` (`:473`),
-`attackers_to` (`:645`), `gives_check`'s en-passant case (`:796`) and `see_ge`'s queen
-branch (`:1505`). `see_ge`'s pawn and bishop branches uncover diagonals alone and its
-rook branch files alone, so they stay single-ray — there too.
+Five upstream sites take the dual call: `update_piece_threats` (`position.cpp:1253`),
+`set_extra_bitboards` (`:564`), `attackers_to` (`:749`), `gives_check`'s en-passant
+case (`:857`) and `see_ge`'s queen branch (`:1535`). Their counterparts here are
+`threats_update_piece_ray` / `threats_update_piece_no_ray`, `set_extra_bitboards`,
+`pos_attackers_to_occ`, `pos_gives_check` and `see_ge`, plus `swap_piece`, which
+takes one dual lookup for both of its scans where upstream's pays one per scan.
+`see_ge`'s pawn and bishop branches uncover diagonals alone and its rook branch
+files alone, so they stay single-ray — there too.
 
 ### Below avx2: the magic tables
 
 `attacks_bb(pt, s, occupied)` dispatches on the piece type. Leapers read the
-precomputed `PseudoAttacks[pt][s]` and ignore `occupied`. Sliders take upstream's
-magic path — mask, multiply, shift, one dependent load:
+precomputed `PseudoAttacks[pt][s]` and ignore `occupied`. Sliders take the magic
+path at every tier — mask, multiply, shift, one dependent load, or under `__BMI2__`
+one `pext` in place of the multiply and shift:
 
 ```c
 static unsigned magic_index(const Magic *m, Bitboard occupied) { ... }
@@ -194,23 +204,23 @@ shared flat table rather than owning storage: each square's block starts where t
 previous square's ended, so `RookTable` and `BishopTable` are one allocation each
 and a lookup is a single indexed read.
 
-Three invariants hold this together, and each has a silent failure mode:
+Four invariants hold this together, and each has a silent failure mode:
 
-- **The flat table sizes are upstream's constants, not headroom.** `RookTable` is
+- **The flat table sizes are exact, not headroom.** `RookTable` is
   `0x19000` entries and `BishopTable` is `0x1480`, which are exactly the sums the
   mask popcounts imply. Under-size either and `init_magics` writes past the end of
   the previous square's block — a heap-shaped bug inside a file-scope array, so
   ASan sees nothing.
 - **The tables are read-only during search.** `attacks_init` is the only writer and
   runs once, single-threaded, before any `Position` exists. That is what makes them
-  safe to share across the pool's workers, which now run; a lazily-filled table
-  would not be.
+  safe to share across the pool's workers; a lazily-filled table would not be.
 - **`Magics` is cache-line aligned, and a square's pair must stay one line.**
   `sizeof(Magic)` is 32, so `Magics[s][0..1]` — bishop then rook — is exactly 64
   bytes, and the `alignas(64)` is what puts that pair on a line boundary instead of
-  straddling two. Every site that probes both sliders from one square depends on it
-  (`pos_attackers_to_occ`, `set_extra_bitboards`, `see_ge`, `threats_update_piece`), and
-  it matters most on the non-BMI2 path, which reads `magic` and `shift` as well as
+  straddling two. Below avx2 every site that probes both sliders from one square
+  depends on it (`pos_attackers_to_occ`, `set_extra_bitboards`, `see_ge`,
+  `threats_update_piece_ray`), and it matters most on the non-BMI2 path, which reads
+  `magic` and `shift` as well as
   `mask` and `attacks`. A `static_assert` pins the pair-fits-a-line half, because
   widening `Magic` would otherwise break it in silence.
 - **The magic search's generator and seeds are fixed.** `prng_rand64` is
@@ -266,38 +276,43 @@ The split is the core design decision on this page:
   `castling_path`, the `chess960` flag, a pointer to the current `StateInfo`, and the
   two scratch NNUE delta slots described under *Threat deltas* below.
 - **`StateInfo`** holds what a move cannot cheaply recompute on the way back: the
-  Zobrist `key`, the four auxiliary keys, `repetition`, `rule50`,
-  `rep_window`, `ep_square`, `castling_rights`, `captured_piece`, the
-  derived `checkers` / `blockers` / `pinners` sets, the packed `piece_placement`
-  the repetition tests compare beside the key, and a `previous` pointer.
+  Zobrist `key`, the four auxiliary keys, `non_pawn_material`, `repetition`,
+  `rule50`, `rep_window`, `ep_square`, `castling_rights`, `captured_piece`, the
+  derived `checkers` / `blockers` / `pinners` / `check_squares` / `threats` sets,
+  the packed `piece_placement` the repetition tests compare beside the key, and a
+  `previous` pointer.
 
-### The field ORDER of both is upstream's, and it is load-bearing
+### Two field placements are upstream's, and they are load-bearing
 
 Two members are placed by cache line, not by taste, and both were found by putting
 `offsetof` side by side against the oracle rather than by any behavioural test:
 
 - **`board` is declared FIRST.** It is `Piece[64]` — exactly one cache line — so only
   at offset 0 does `piece_on` touch a single line per read. Declared after the
-  bitboards it began at offset 72 and straddled the 64/128 boundary.
+  bitboards it would begin at offset 72 and straddle the 64/128 boundary.
 - **`StateInfo`'s tail runs `key, checkers, previous, blockers, pinners,
-  check_squares, captured_piece, repetition, piece_placement`**, giving `key` at 64
-  and `previous` at
+  check_squares, threats, captured_piece, repetition, piece_placement`** —
+  upstream's tail with `previous` inserted — giving `key` at 64 and `previous` at
   80. The repetition walk steps `st = st->previous` and reads `st->key` at every step,
-  and it runs on the order of a million times a search (`pos_is_draw` alone is called
-  ~2.3M times on the depth-12 bench). With `previous` at the end of the struct — where
-  it used to be — each step of that pointer chase touched two lines where upstream's
-  touches one.
+  and it runs on the order of a million times a search (`./build.sh fingerprint`
+  counts the `is_draw` group's calls). With `previous` at the end of the struct each
+  step of that pointer chase would touch two lines instead of one.
+
+Upstream has no `previous`: it keeps its states in a 512-slot ring inside
+`Position` (`stateInfos[MAX_HIST]`, `position.h:219`) and walks that by index. This
+tree keeps the chain. The rest of `Position`, and `StateInfo`'s copied prefix, are
+not in upstream's order.
 
 `offsetof(StateInfo, key)` is 64 on both engines, so `pos_do_move`'s forward copy
 moves the same bytes.
 
 **`castling_path` is precomputed, not derived.** Upstream stores the squares each
-castling right needs empty when the right is set (`position.cpp:462`) and tests it
-with one AND (`position.h:283`). The port used to rebuild that path inside
-`generate_castling` on every call — two random lookups into the 32 KiB `BetweenBB`
-table plus five bitboard ops, per side, per node. Identical call counts, identical
-results, invisible to every gate; the `sizeof` comparison against upstream (744 bytes
-against 1056) is what exposed it.
+castling right needs empty when the right is set (`position.cpp:552`) and tests it
+with one AND (`position.h:273`). `set_castling_right` does the same here, so
+`generate_castling` pays one AND against the occupancy instead of two random lookups
+into the 32 KiB `BetweenBB` table plus five bitboard ops, per side, per node.
+Rebuilding the path there would give identical call counts and identical results,
+invisible to every gate.
 
 **Undo restores by popping, never by recomputing.** `pos_undo_move` moves the pieces
 back, then does `pos->st = pos->st->previous`. It never recalculates the key, the
@@ -316,10 +331,11 @@ them after the undo.
 
 The chain's lifetime is the caller's problem. `pos_do_move` takes a `StateInfo *`
 the caller owns; the search passes an automatic in its own frame (valid for exactly
-the recursion below it), and the shell passes a slot from a `States[MAX_GAME_PLIES]`
-file-scope array so the game history survives across commands. A `StateInfo` popped
-off the C stack while still linked would leave `previous` dangling, and the
-repetition scan follows `previous`.
+the recursion below it), and the shell passes a record from its `StateList`
+([`state_list.c`](../src/engine/board/state_list.c)), each record its own allocation
+so its address never moves, and the game history survives across commands. A
+`StateInfo` popped off the C stack while still linked would leave `previous`
+dangling, and the repetition scan follows `previous`.
 
 ### The four auxiliary keys
 
@@ -356,9 +372,11 @@ collision cannot score a false draw.
 
 ### Zobrist and the fixed seed
 
-`position_init` fills `Zobrist_psq[PIECE_NB][SQUARE_NB]`,
+`zobrist_init` in [`zobrist.c`](../src/engine/board/zobrist.c), which
+`position_init` calls first, fills `Zobrist_psq[PIECE_NB][SQUARE_NB]`,
 `Zobrist_enpassant[FILE_NB]` and `Zobrist_castling[16]` from a xorshift64*
-generator seeded with a **hardcoded constant**, each draw shifted up one bit.
+generator seeded with a **hardcoded constant**, each draw shifted up one bit
+(upstream `generate_keys`, `zobrist.h:35`).
 `Zobrist_side` is not drawn: it is the constant 1, so bit 0 of a position key is
 the side to move and no other component may set it.
 
@@ -367,8 +385,8 @@ Two properties of the draw order are upstream's and are load-bearing:
 - **Twelve pieces are drawn, not fourteen.** The loop walks a 12-element `Pieces[]`
   and skips the encoding gaps at 7 and 8. Drawing for the gaps would consume 128
   extra PRNG values and shift every key from `B_PAWN` onward off upstream's table —
-  correct chess, wrong keys, and no gate here would notice until the differential
-  gate at M6.
+  correct chess and wrong keys, which perft cannot see; the anchor and every
+  differential against the upstream binary move with them.
 - **The pawn promotion rows are zeroed.** `Zobrist_psq[W_PAWN][rank 8]` and
   `Zobrist_psq[B_PAWN][rank 1]` are set to 0 after the draw. A pawn never rests
   there, so the entry is unreachable from `compute_key`; zeroing it is what lets the
@@ -391,31 +409,37 @@ recomputed key with the incremental one.
 ## Threat deltas
 
 [`threats.h`](../src/engine/board/threats.h) /
-[`threats.c`](../src/engine/board/threats.c) record, for every make and unmake, the
+[`threats.c`](../src/engine/board/threats.c) record, for every make, the
 (attacker, attacked) pairs that appeared or disappeared. That list is what the NNUE
-`full_threats` feature set consumes; see [engine-eval.md](engine-eval.md).
+`full_threats` feature set consumes; see [engine-eval.md](engine-eval.md). An unmake
+records nothing: `pos_undo_move` passes a null record to every mutator, because the
+accumulator pops its stack rather than replaying the delta in reverse.
 
 `threats_init` builds `InverseRayPassBB`, the geometry the discovered-threat scan
 walks — stored `[s2][s1]`, as upstream's is, so the scan's fixed square picks one row,
 and it reads the attack tables — hence its place in the init order in
 [architecture.md](architecture.md).
 
-**At the ICL tier the list is written vectorised**, as upstream's
-`write_multiple_dirties` does (`position.cpp:1157`, gated on `USE_AVX512ICL`; here on
-`__AVX512VBMI__ && __AVX512VBMI2__`). The scalar form is up to sixteen iterations of
-`pop_lsb` → `board[sq]` → pack → append, each dependent on the last, in the hottest
-board function there is — `threats_update_piece_ray` runs ~3.5M times on the
-depth-12 bench. The vector form collapses it: the whole 64-square board is one
-register (it is exactly 64 bytes), `compress_epi8` turns the bitboard into the packed
-square list in one instruction, `permutexvar_epi8` looks up all sixteen pieces from
-the board register with no memory access, and one `ternarylogic` ORs the constant
-template together with both shifted fields.
+**At the ICL tier upstream writes the list vectorised** (`write_multiple_dirties`,
+`position.cpp:1210`, gated on `USE_AVX512ICL` at `:1206`). **This tree compiles the
+scalar loop at every tier, avx512icl included.** Its port of the vector writer is in
+`threats.c` behind `FCFISH_DIRTY_THREAT_VECTOR`, and nothing defines that macro —
+not `build.sh`'s avx512icl flags, not a header — so the vector path is unwired and
+what its absence costs at avx512icl is unmeasured. The scalar form is up to sixteen
+iterations of `pop_lsb` → `board[sq]` → pack → append, each dependent on the last,
+in the hottest board function there is (the `threats` group of
+`./build.sh fingerprint` counts `threats_update_piece_ray`'s calls). The vector form
+collapses it: the whole 64-square board is one register (it is exactly 64 bytes),
+`compress_epi8` turns the bitboard into the packed square list in one instruction,
+`permutexvar_epi8` looks up all sixteen pieces from the board register with no memory
+access, and one `ternarylogic` ORs the constant template together with both shifted
+fields.
 
 **It is not a drop-in, and the control flow moves with it.** On the vector path the
 direct sliders are folded into the *incoming* mask and written by the same call, and
-`process_sliders` is then told not to emit them again (upstream `position.cpp:1273`
-and `:1293`); the scalar path folds them in only on the `!compute_ray` branch. Both
-shapes live side by side under the same gate.
+`process_sliders` is then told not to emit them again (upstream `position.cpp:1309`
+and `:1315`); the scalar path folds them in only on the `!compute_ray` branch. Both
+shapes live side by side under the same macro.
 
 The 64-byte store is unmasked, which is why `DIRTY_THREAT_MAX` is 96 rather than the
 80 the feature bound needs — the 16-slot tail exists so that store cannot leave the

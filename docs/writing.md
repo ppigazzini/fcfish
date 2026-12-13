@@ -43,10 +43,11 @@ The convention:
 
 - A Stockfish golden, relative to Stockfish's `src/`: *upstream `nnue/network.cpp`*.
 
-Never write a reserved fcfish path — a file the port map names but nobody has
-written — as if it existed. Name the upstream golden instead. The port map is the
-one place a reserved path is allowed to appear, because it is a work list, not a
-claim about the tree.
+Never write a reserved fcfish path — a file nobody has written — as if it
+existed. Name the upstream golden instead. The port map,
+[`../tools/upstream_map.tsv`](../tools/upstream_map.tsv), carries none either:
+`./build.sh upstream-map` reports a declared owner that is not a tracked file as
+ROT.
 
 ## The rules
 
@@ -62,8 +63,9 @@ Stockfish golden that owns it, and say what its absence costs today.
 
 **A ported module outside `build.sh`'s `SOURCES` is unwired, not "deferred".** This
 is the same rule at the stage the tree is actually at, and it is the easier one to
-get wrong, because the code *is there*. It is not in the binary, no gate reads it,
-and it rots against the files that do move. Say which array a module is in, or say
+get wrong, because the code *is there*. It is not in the binary and no gate
+exercises it: the only one that reads it is `zone-check`, which fails on a `.c`
+under `src/` that `SOURCES` does not list. Say which array a module is in, or say
 plainly that it is in neither and what that costs. Never write "available" or
 "ready" for a file nothing compiles.
 
@@ -96,11 +98,12 @@ fact about the tree a reader clones: a file left behind by a rename is dead to
 them however present it is to you. Its one hole is stated rather than hidden — a
 path `.gitignore` names is exempt, because it documents the tool that writes it,
 so a dead *ignored* path is checked by nothing. The path check reads
-both spellings, prose and backticked, but only where the claim carries a file
-**extension**: `src/engine/board/` names a family and resolves against nothing,
-so write the file if you want the gate to hold it. `src/does/not/exist.c` is the
-one path this repository guarantees never exists, reserved so this page can spell
-a dead reference; the gate fails if it ever becomes real.
+both spellings, prose and backticked, and the backticked half only where the claim
+carries a file **extension**: `src/engine/board/` names a family and resolves
+against nothing, so write the file if you want the gate to hold it.
+`src/does/not/exist.c` is the one path this repository guarantees never exists,
+reserved so this page can spell a dead reference; the gate fails if it ever
+becomes real.
 
 **Three classes stay out of its reach, and they are the common ones:** a real
 symbol attributed to the wrong *file*; a list with the wrong *count* or *order*,
@@ -171,7 +174,7 @@ who broke it.
 | [type-design.md](type-design.md) | what each quantity denotes, and which of them are types | cold — the refutations outlive the code they were measured on |
 | [tooling-ci.md](tooling-ci.md) | `build.sh` steps, `tools/`, `.github/workflows/` | hot |
 | [frama-c.md](frama-c.md) | Frama-C install, the `frama-c`/`eva`/`wp` gates, `tools/framac/` | warm — the gates move faster than the install steps |
-| [performance.md](performance.md) | the nine instruments, and where this port stands against the golden | hot — a standing dies to the next sync |
+| [performance.md](performance.md) | the ten instruments, and where this port stands against the golden | hot — a standing dies to the next sync |
 | [references.md](references.md) | external links | cold |
 | this page | the rules | cold |
 | [glossary.md](glossary.md) | the words, and which tier each belongs to | warm — an entry names an owner, so a rename dates it |
@@ -204,9 +207,9 @@ reads plainly, say nothing.
 **Name the invariant, and what breaks without it.**
 
 ```c
-// Bias by +1 (upstream tt.cpp). depth8 == 0 IS the occupancy test, so an
-// unbiased depth-0 store is indistinguishable from an empty slot and is
-// silently unreadable.
+// Bias by -DEPTH_ENTRY_OFFSET (upstream tt.cpp:51). depth8 == 0 IS the occupancy
+// test, so an unbiased depth-0 store is indistinguishable from an empty slot and
+// is silently unreadable.
 ```
 
 That comment survives a refactor; "store the depth" does not.
@@ -318,10 +321,14 @@ worktrees carry no claims it owns — and fails on:
 - **A quoted bench signature.** The current value of `tools/signature.golden`
   appearing anywhere in a doc is a failure, with the message pointing at
   `./build.sh signature`.
-- **A backticked `snake_case` symbol absent from the whole tree.**
+- **A backticked `snake_case` symbol absent from the whole tree**, or a CamelCase
+  one of two capitalised words or more. `tools/docs_lint.external` exempts a
+  CamelCase platform API a page names without the tree calling it, and an entry
+  that turns up in the tree fails as stale.
 - **A `build.sh` step no tracked page mentions**, and its reverse: a shipped file
   that says `./build.sh <step>` for a step `build.sh` does not dispatch.
-- **A page under `docs/` with no `## The gates` section** — unless it is on the
+- **A page under `docs/` with no `## The gates` section** — unless it is
+  `index.md`, which lists the pages rather than owning a subsystem, or is on the
   two-entry gateless list (`references.md`, `glossary.md`), an exemption
   that expires in its own direction, since a listed page that grows a section is
   reported as a stale exemption. Also: a step in no page's
@@ -332,7 +339,8 @@ worktrees carry no claims it owns — and fails on:
 **Two extractions are floored.** The step list and the backticked path claims are
 both read out of the tree by pattern, so a pattern that goes stale finds nothing
 and the loop over it runs zero times — a green report over nothing. Each is held to
-a floor just under its real count and exits 2 rather than 0 when it falls through.
+a floor below its real count, `STEP_FLOOR` and `PATH_CLAIM_FLOOR` in the script,
+and exits 2 rather than 0 when it falls under.
 That is not hypothetical: `../zfish`'s equivalent matched 5 of its 77 steps for as
 long as it existed, green throughout, because its build file spells most steps
 across three lines.
@@ -354,9 +362,8 @@ convention above is what keeps the two apart, and nothing mechanical enforces it
 
 [`../tools/docs_cite.sh`](../tools/docs_cite.sh) reads every backticked 7–12 digit
 hex token in a tracked `.md` and asks whether a reader can still reach the commit
-it names. `docs-lint` holds the pages to paths and symbols that exist; it never
-read the SHAs, and by the time this gate landed the tracked pages quoted
-thirty-seven of them.
+it names. `docs-lint` holds the pages to paths and symbols that exist and never
+reads the SHAs; `cite-check` prints how many the tracked pages quote.
 
 **The wrong test is the obvious one.** `git cat-file -e "$sha^{commit}"` asks
 whether the object is in **this** clone — and a rebased branch leaves its
@@ -369,14 +376,17 @@ forever, and resolves nowhere else. The test here is ancestry:
 two:**
 
 - an ancestor of HEAD;
-- off-branch but reachable from some ref — what the commit this port started
-  from is, cited in `tools/upstream/PORT_SOURCES.md`: an object in this clone,
-  reachable from a ref, an ancestor of nothing on this branch. It is the tree's
-  only one, so the tier has exactly one live instance and `cite-check` prints the
-  count;
-- resolved in a sibling checkout — what AGENTS.md's rfish, zfish and refish
-  citations are, which are not objects in this repository at all;
+- off-branch but reachable from some ref: an object in this clone, reachable from
+  a ref, an ancestor of nothing on this branch — a commit on a fetched `mcfish`
+  remote branch that `main` does not contain;
+- resolved in a sibling checkout (`../Stockfish`, `../mcfish`, `../rfish`,
+  `../zfish`, asked in that order) — what the commit this port started from is,
+  cited in `tools/upstream/PORT_SOURCES.md`, since no Stockfish commit is an
+  object in this clone, and what AGENTS.md's mcfish, rfish, zfish and refish
+  citations are;
 - reachable from nothing, which is the finding.
+
+`cite-check` prints how many SHAs land in each of the first three tiers.
 
 A missing sibling **narrows** the run and names it rather than failing, and a
 shallow clone narrows to nothing, because ancestry is unanswerable there.

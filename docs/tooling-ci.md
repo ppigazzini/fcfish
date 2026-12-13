@@ -29,7 +29,7 @@ compiled by nothing, so `build`, `test`, `zone-check`, `signature`, `perft` and
 `golden` all pass over it without reading a line. **A green `parity` is a statement
 about the arrays, not about `src/`.**
 
-No file is in that state today, and that is now gated rather than re-checked by
+No file is in that state today, and that is gated rather than re-checked by
 hand: `zone-check` compares `find src -name '*.c'` against both arrays before it
 links anything, so a file in no array, or an `engine/`/`platform/` file outside
 `ENGINE_SOURCES`, is red. It also refuses an `ENGINE_SOURCES` entry from `shell/` —
@@ -46,8 +46,9 @@ empty set. Two consequences for anyone using these gates:
 
 ## Why a shell script and not a Makefile
 
-The question is worth re-deriving rather than assuming, so here are the numbers on
-this tree:
+The question is worth re-deriving rather than assuming, so here are the numbers,
+measured at `4ae8dd1` when `SOURCES` held 69 files. The array and the code have
+moved since, so re-measure before quoting them:
 
 | | wall | CPU |
 | --- | ---: | ---: |
@@ -61,25 +62,24 @@ advantage — incremental, parallel builds — is *negative* here, and increment
 little against a 7-second full build that must relink the whole program under LTO
 anyway.
 
-The rest of this file is fifty-odd workflow steps: golden diffs, tablebase fetches, a
+The rest of this file is workflow steps: golden diffs, tablebase fetches, a
 three-phase PGO build, per-tier determinism sweeps. Make is a poor workflow runner
 (the recipes are shell regardless), so a Makefile would wrap this script rather than
 replace it.
 
 **The one thing make gives free was worth taking, though**, and it is done better
-than make does it. `need_binary` used to rebuild only when the binary was ABSENT, so
-a gate run after an edit asserted against the previous binary and could report green
-over code it had never compiled.
+than make does it. A gate that rebuilds only an ABSENT binary asserts, after an
+edit, against the previous binary, and can report green over code it never compiled.
 
-It now rebuilds when the binary does not match a **content hash** of every source,
-every header, the full compile command and the compiler's own version, stored beside
-the binary as `$BIN.stamp`. Timestamps — make's model — are wrong in both directions
-here: they rebuild for nothing on a `git checkout`, a `touch`, or a save that changed
-no bytes, and they MISS the case that matters most, because `FCFISH_ARCH` changes no
-file. Under timestamps, building at sse41 and then running a gate with
-`FCFISH_ARCH=native` left the sse41 binary in place and gated it while reporting the
-native tier — the same trap `perf-budget` documents, and one that silently voids any
-per-tier comparison. Hashing the flags closes it.
+`need_binary` rebuilds when the binary does not match a **content hash** of every
+source, every header, the full compile command and the compiler's own version, stored
+beside the binary as `$BIN.stamp`. Timestamps — make's model — are wrong in both
+directions here: they rebuild for nothing on a `git checkout`, a `touch`, or a save
+that changed no bytes, and they MISS the case that matters most, because
+`FCFISH_ARCH` changes no file. Under timestamps, building at sse41 and then running a
+gate with `FCFISH_ARCH=native` leaves the sse41 binary in place and gates it while
+reporting the native tier — the same trap `perf-budget` documents, and one that
+silently voids any per-tier comparison. Hashing the flags closes it.
 
 ### One file, and no size gate — a standing decision, not an oversight
 
@@ -102,16 +102,17 @@ What the decision costs, and what to watch instead:
 
 - **Navigation is by `grep`, not by file name.** The dispatcher's `case` block is
   the index; `./build.sh help` is the user-facing one.
-- **One tool still reads this file as TEXT** — `docs_lint.sh` extracts the step
-  list from the last `case` block, and guards its own extraction so it fails at
-  exit 2 rather than going quietly vacuous. There were two: the audit lifted
-  `normalize()` out with a `sed` until that function moved to
-  [`../tools/lib/normalize.sh`](../tools/lib/normalize.sh), which both callers now
-  source. **That is the cheap half of a split, and the half that was actually
-  paying for itself**: the extraction hack existed because the build had no
-  importable unit, and one shared file removed it without moving the other 1900
-  lines. Anything that grows a text dependency on `build.sh` should be asked the
-  same question — can it source instead? — before it grows a guard.
+- **Some readers still take this file as TEXT.** `docs_lint.sh` and `lane-coverage`
+  extract the step list from the last `case` block, each guarding its extraction
+  with a floor so it fails at exit 2 rather than going quietly vacuous;
+  `tools/framac/parse.sh` reads the `SOURCES` array with `awk`; `mcfish_port.py`
+  reads `do_parity`'s body; and the parity workflow keys its tablebase cache on
+  `do_tb_fetch`'s text. `normalize()` is not among them: it lives in
+  [`../tools/lib/normalize.sh`](../tools/lib/normalize.sh), which `build.sh` and
+  the golden audit both source. **That is the cheap half of a split**: one shared
+  file gives a function an importable unit without moving the rest of `build.sh`.
+  Anything that grows a text dependency on `build.sh` should be asked the same
+  question — can it source instead? — before it grows a guard.
 - **A split, if it is ever wanted, has to prove equivalence rather than assume it.**
   The check zfish used is the one to reuse: diff the full step-name list before and
   after, because a step can stop existing while `build`, `parity` and every gate
@@ -128,7 +129,8 @@ share of it — which is why it sits here rather than at the end.
 where it is described. **A step whose subject is one zone is described on that
 zone's page**, under that page's own `## The gates` section, and routed to from
 the last column here; `this page` means the mechanics are below. Every page in the
-set carries such a section, and `docs-lint` holds all of them to each other in
+set but the index, [references.md](references.md) and [glossary.md](glossary.md)
+carries such a section, and `docs-lint` holds all of them to each other in
 both directions — a step in no page's table, and a row pointing at a page that
 does not carry the step, are both findings.
 
@@ -150,7 +152,7 @@ does not carry the step, are both findings.
 | `tb-fetch` | downloads the 3-man Syzygy set (KPvK KNvK KBvK KRvK KQvK, WDL+DTZ) into `resources/syzygy/` | nothing — it *fetches*, and verifies each file's Syzygy magic. | [tablebases.md](tablebases.md) |
 | `tb` | runs the discovery report and the root probe battery in [`../tools/cases/tb.fens`](../tools/cases/tb.fens), diffed against [`../tools/tb.golden`](../tools/tb.golden) | Syzygy discovery, the root DTZ/WDL ranking and the probe path. **Without the tables it checks discovery only and says so in red.** `tb-update` re-derives that golden from the ORACLE. | [tablebases.md](tablebases.md) |
 | `tb-update` | re-derives [`../tools/tb.golden`](../tools/tb.golden) by running **the oracle**, and refuses without the full table set | nothing — it re-derives. There is no fcfish-derived path to that golden at all | [tablebases.md](tablebases.md) |
-| `fmt` / `fmt-fix` | `clang-format --dry-run --Werror` over `src/` and `tests/` | formatting. Exits **127** when no `clang-format` is found. | [idiomatic-c.md](idiomatic-c.md) |
+| `fmt` / `fmt-fix` | `clang-format --dry-run --Werror` over `src/` and `tests/` | formatting. Exits **127** when no `clang-format` of the pinned major is found. | [idiomatic-c.md](idiomatic-c.md) |
 | `docs-lint` | [`../tools/docs_lint.sh`](../tools/docs_lint.sh) over every tracked `*.md` | dead internal links, named paths that do not exist, a quoted bench signature, a vanished symbol, and a `build.sh` step no page mentions — with two floored extractions, so a stale pattern fails at 2 instead of reporting OK over nothing. | [writing.md](writing.md) |
 | `type-check` | `tools/type_cases/*.c` compiled with `-fsyntax-only` and **`CFLAGS_COMMON` itself** | that every refusal type-design.md claims is still refused, and every legal form beside it still compiles. It is the gate on the `-Werror=` promotion list, not on the headers. | [type-design.md](type-design.md) |
 | `cite-check` | [`../tools/docs_cite.sh`](../tools/docs_cite.sh) over every backticked 7–12 digit hex token in a tracked `.md` | that a cited commit SHA still names a commit a reader can reach. **Ancestry, not existence**, in four tiers. | [writing.md](writing.md) |
@@ -159,19 +161,19 @@ does not carry the step, are both findings.
 | `golden-audit` | drives every `tools/cases/*.uci` script through a PRISTINE upstream build and diffs against the committed golden | that each golden is upstream's bytes rather than a photograph of fcfish. **LOCAL**. | [shell.md](shell.md) |
 | `fingerprint` | profiles both engines under callgrind on one tree and asserts each group in [`../tools/fingerprint_groups.tsv`](../tools/fingerprint_groups.tsv) is CALLED as often here as upstream, except the groups argued in [`../tools/fingerprint_known.txt`](../tools/fingerprint_known.txt) | the ALGORITHM, which every other differential is blind to. **LOCAL**, ~50x slow, not in `parity`. | [performance.md](performance.md) |
 | `upstream-transcript` | drives both engines over [`../tools/cases/transcript/`](../tools/cases/transcript) and diffs the whole output | the UCI surface against the ORACLE, which `golden` structurally cannot do. **LOCAL**. | [shell.md](shell.md) |
-| `parity` | the aggregate | the twenty-three gates listed below it — every gate that runs on a bare toolchain, but not the differentials (`upstream-parity`, `golden-audit`, `fingerprint`) and not the LOCAL lanes | this page |
+| `parity` | the aggregate | the twenty-three gates listed below the table, in that order — not the differentials (`upstream-parity`, `golden-audit`, `fingerprint`), not the LOCAL lanes, and not the lanes that need a build of their own or a long budget (`tsan`, the fuzzers, `arch-determinism`, `negative-control`) | this page |
 | `net` / `net-fetch` | name the `.nnue` this build expects and report whether it is present; fetch it into `resources/` and **sha256-verify** it | nothing — one reports and one fetches. The split is what keeps `build` off the network. | [engine-eval.md](engine-eval.md) |
 | `simd-scalar` | rebuilds with `FCFISH_SIMD_SCALAR` — every vector type and intrinsic compiled out — and re-asserts the anchor | that `simd.h`'s two implementations are value-identical. In `parity`. | [engine-eval.md](engine-eval.md) |
-| `lane-coverage` | every step `build.sh` dispatches must appear in a workflow, in `parity`, or in an excused list with a reason | that **a lane in no gate is not a lane** — a rule that was enforced by somebody remembering it until four differentials quietly stopped being lanes, `upstream-parity` (the finish line) among them. The excused list is the hole, so it expires in its own direction: a step excused that *does* run is reported as a stale excuse. In `parity` | this page |
+| `lane-coverage` | every step `build.sh` dispatches must appear in a workflow, in `parity`, or in an excused list with a reason | that **a lane in no gate is not a lane** — a rule that, held by somebody remembering it, let four differentials quietly stop being lanes, `upstream-parity` (the finish line) among them. The excused list is the hole, so it expires in its own direction: a step excused that *does* run is reported as a stale excuse. In `parity` | this page |
 | `golden-coverage` | globs `tools/*.golden` from the tree and holds each to a reader — a case that diffs it, or an owner row that names it | that a golden nobody diffs is a file, not a check. In `parity`. | [shell.md](shell.md) |
-| `tools-smoke` | runs every tool that no other lane invokes and asserts it still prints the interface its callers read | that a tool nobody runs has not rotted. It had: `valgrind.sh`'s header claimed the search was single-threaded and `Threads` accepted and ignored — false since Lazy-SMP landed, and it survived because nothing ran the file | this page |
+| `tools-smoke` | runs every tool that no other lane invokes and asserts it still prints the interface its callers read | that a tool nobody runs has not rotted, the way `valgrind.sh`'s header did: it claimed the search was single-threaded and `Threads` accepted and ignored after Lazy-SMP was wired, and survived because nothing ran the file | this page |
 | `counter-validate` | drives [`../tools/perf_counter_validate.c`](../tools/perf_counter_validate.c)'s two loops under the counter harness and asserts the **separation** | that a counter means what its name says on *this* host. **LOCAL**. | [performance.md](performance.md) |
-| `async-check` | drives a REAL interrupted search and asserts fifteen invariants over `stop`, `quit`, a mid-search `setoption` and `ucinewgame`, `export_net`, `go movetime 0`, a critical error, the wait a pondering or infinite search owes before its bestmove, and the pv of an iteration cut short | the interrupted-search path, which no byte-golden can hold. **LOCAL**, ~40s | [shell.md](shell.md) |
+| `async-check` | drives a REAL interrupted search and asserts fifteen invariants over `stop`, `quit`, a mid-search `setoption` and `ucinewgame`, `export_net`, `go movetime 0`, a critical error, the wait a pondering or infinite search owes before its bestmove, and the pv of an iteration cut short | the interrupted-search path, which no byte-golden can hold. Out of `parity`; the parity workflow runs it as its own step | [shell.md](shell.md) |
 | `fixture-coverage` | holds [`../tools/fixture_properties.tsv`](../tools/fixture_properties.tsv) to the tree, in both directions | that the input domain is written down. In `parity`. | [shell.md](shell.md) |
-| `negative-control` | mutates the engine once per gate — a razor margin, the `d` command's `Checkers:` line, the knight under-promotion — and requires that gate to exit non-zero, then restores and requires it to pass | that a gate can FAIL. Every other gate's detection power is an assumption until something breaks the engine on purpose; two gates this month turned out to be incapable of failing at all. Both rig faults are distinguished from verdicts: a pattern that matches nothing exits 2, and a mutant that outruns `NEG_GATE_TIMEOUT` exits 2 rather than being credited as a detection. One row IS held (see below) and the default run greps its search text without building, because a held row rots in silence otherwise. **LOCAL**, ~100s for the engine rows and about as much again for the four added since; the `simd-scalar` mutant had to be bounded first (see below) | this page |
-| `arch-determinism` | builds every ISA tier the host can execute and requires one node count, and holds `native` to upstream's selector | that the evaluation is arch-invariant, and — since the tiers now run different ALGORITHMS — that those algorithms agree. Not in `parity`: several full builds. | [idiomatic-c.md](idiomatic-c.md) |
-| `malformed` | two families past the sanitized engine — crafted `.rtbw` headers that must be REFUSED, and real tables with a few bytes changed that must be ABSORBED — plus two controls that must stay silent | that a file refused yesterday is refused today, which neither `signature` nor the nightly fuzz lane can be. 2.4 s, in `parity`. | [tablebases.md](tablebases.md) |
-| `attribution` / `attribution-update` | diffs the tail of [`../AUTHORS`](../AUTHORS) — everything past its header rule — against upstream's own `AUTHORS` at the pin, read straight out of the golden's object store | that the GPL attribution fcfish is REQUIRED to carry is still upstream's list, which nothing else here reads: no node count, no golden and no lint opens this file. It had drifted by six names across four syncs, one of them added by `22dfb404` in the range the port that added this gate had just closed — a resync reads `src/`, so a commit touching `AUTHORS` and `search.cpp` together gets ported by its diff and silently loses the half that is not code. **NARROWS** to unchecked without a golden checkout, the way `tb` does, so it can sit in `parity` and still be the real comparison in the weekly upstream lane. `attribution-update` re-derives the copy. | this page |
+| `negative-control` | mutates the engine once per row — a razor margin, the `d` command's `Checkers:` line, the knight under-promotion, and the rows below — and requires the row's gate to exit non-zero; after the last row it restores the tree, rebuilds, and requires `signature` to pass | that a gate can FAIL. Every other gate's detection power is an assumption until something breaks the engine on purpose; two gates here turned out to be incapable of failing at all. Both rig faults are distinguished from verdicts: a pattern that matches nothing exits 2, and a mutant that outruns `NEG_GATE_TIMEOUT` exits 2 rather than being credited as a detection. One row IS held (see below) and the default run greps its search text without building, because a held row rots in silence otherwise. One rebuild and one gate run per row; out of `parity`, and the parity workflow runs it as its own step. A mutant has to be bounded (see below) | this page |
+| `arch-determinism` | builds every ISA tier the host can execute and requires one node count, and holds `native` to upstream's selector | that the evaluation is arch-invariant, and — since the tiers run different ALGORITHMS — that those algorithms agree. Not in `parity`: several full builds. | [idiomatic-c.md](idiomatic-c.md) |
+| `malformed` | two families past the sanitized engine — crafted `.rtbw` headers that must be REFUSED, and real tables with a few bytes changed that must be ABSORBED — plus four controls that must stay silent | that a file refused yesterday is refused today, which neither `signature` nor the nightly fuzz lane can be. In `parity`. | [tablebases.md](tablebases.md) |
+| `attribution` / `attribution-update` | diffs the tail of [`../AUTHORS`](../AUTHORS) — everything past its header rule — against upstream's own `AUTHORS` at the pin, read straight out of the golden's object store | that the GPL attribution fcfish is REQUIRED to carry is still upstream's list, which nothing else here reads: no node count, no golden and no lint opens this file. It had drifted by six names across four syncs, one of them added by `22dfb404` in the range the port that added this gate had just closed — a resync reads `src/`, so a commit touching `AUTHORS` and `search.cpp` together gets ported by its diff and silently loses the half that is not code. **NARROWS** to unchecked without a golden checkout, the way `tb` does, so it can sit in `parity` and still be the real comparison in the upstream-check lane. `attribution-update` re-derives the copy. | this page |
 | `tb-cursed` / `tb-cursed-update` | the DTZ > 100 cursed-win / blessed-loss battery plus two node-limited TB legs | the branches no 3-man table reaches. Needs `./build.sh tb-fetch 5`, exits 127 without them; out of `parity`, but the parity workflow runs `tb-cursed` as its own step. | [tablebases.md](tablebases.md) |
 | `pgo` | instrument, profile the canonical `bench`, rebuild with `-fprofile-use` | nothing — it is a build mode, not a gate. | [idiomatic-c.md](idiomatic-c.md) |
 | `perf-budget-tb` / `perf-budget-tb-update` | the same measurement over a PROBING workload, filed under a `<tier>+syzygy` row | the tablebase reader, which `perf-budget` cannot see at all. **LOCAL**, needs `perf_event_open` *and* `./build.sh tb-fetch 5`. | [performance.md](performance.md) |
@@ -180,16 +182,16 @@ does not carry the step, are both findings.
 | `material-eval` | patches the evaluation down to material and rebuilds | nothing — it is the ablation that prices the spine and search with the network gone. **LOCAL** | [performance.md](performance.md) |
 | `sync-status` | fetches official-stockfish/Stockfish `master` into `../Stockfish` (the remote whose URL names it) and compares `UPSTREAM_BASE` against it — never against the checkout's HEAD, which is routinely the fork's `refish` branch | that the pin is honest: a pin official master does not contain is red, a pin behind master is a yellow report listing the commits. Offline it compares against the last fetch and says so. Tracks the golden ONLY — `../zfish` is a sibling port with no pin here, see [`../tools/upstream/README.md`](../tools/upstream/README.md). Not a `parity` gate | this page |
 | `upstream-map` / `upstream-nodes` | the declared-map audit and uncovered ratchet; the random-position node differential | see *Resyncing the pin* below. **LOCAL** — both need the pinned upstream tree | this page |
-| `bench` / `clean` | run the benchmark; remove `build/` | nothing | this page |
-| `help` | prints every step `build.sh` dispatches | nothing — it *reports*, and `lane-coverage` is what holds it to the dispatch table | this page |
+| `bench` / `clean` | run the benchmark; remove `build/`, keeping any `.nnue` in it | nothing | this page |
+| `help` | prints every step `build.sh` dispatches | nothing — it *reports*, and no gate reads its text: `lane-coverage` and `docs-lint` read the dispatch table itself | this page |
 | `signature-update` / `golden-update` / `tb-cursed-update` | re-derive an anchor | read the warning below before running any of them | this page |
 
 ### The gates are written in a language nothing was reading
 
 `build.sh` is over three thousand lines of hand-written bash and it decides every
-claim this tree makes; `tools/` holds fifteen more scripts that do the deciding. The
-pre-commit config lints, formats and type-checks the Python and `fmt` covers the C.
-Until `shellcheck` landed, the shell had nothing.
+claim this tree makes; the shell scripts under `tools/` do the rest of the deciding.
+The pre-commit config lints, formats and type-checks the Python and `fmt` covers the
+C; `shellcheck` is the one gate that reads the shell.
 
 **What it proves is narrow, and the narrowness is the point.** shellcheck reads
 syntax and idiom. It cannot tell whether a gate checks the thing it claims to —
@@ -213,12 +215,12 @@ can produce: the gate goes red and nobody changed a script.
 
 ### The mutant must be bounded, not merely wrong
 
-`negative-control` is no longer one row per gate. Three gates carry two, because one
-mutant can only reach one half of what they claim:
+`negative-control` is not one row per gate. Three gates carry more than one, because
+one mutant can only reach part of what they claim:
 
 | gate | rows |
 |---|---|
-| `malformed` | delete the refusal diagnostic; unbound the decoded symbol. The first reaches the crafted-header family, the second the mutated-table family — and only the second proves those fixtures reach the DECODE loop rather than the load. **The second is HELD**: the family that detects it needs the 3-man corpus, and on a machine without it the gate narrows and stays green, which this rig would credit as "passed a mutated engine" — a verdict about the machine, not the code. Run it with `./build.sh tb-fetch && ./build.sh negative-control malformed` |
+| `malformed` | five: delete the refusal diagnostic; drop the symbol-count bound; tighten that bound by one; let a symmetric pawn DTZ table store black to move; unbound the decoded symbol. The first four reach the crafted fixtures and the controls that need no tables. The last reaches the mutated-table family — and only it proves those fixtures reach the DECODE loop rather than the load. **The last is HELD**: the family that detects it needs the 3-man corpus, and on a machine without it the gate narrows and stays green, which this rig would credit as "passed a mutated engine" — a verdict about the machine, not the code. Run it with `./build.sh tb-fetch && ./build.sh negative-control malformed` |
 | `async-check` | the two OPPOSITE edits of one line: never stop an unbounded search (the wedge), and stop every search including bounded ones (the truncation that the obvious fix for the wedge causes). A gate that pins only one of those licenses the other |
 | `test` | sign-extend `hash_bytes`' tail again; drop an arena's `LiveMappings` decrement. The second is the row the mapping allocator's counter exists for — neither LeakSanitizer nor memcheck sees an anonymous mapping, so without it that leak passes every gate in `parity` |
 
@@ -236,8 +238,8 @@ numerator. The rot surfaced only on an explicit `./build.sh negative-control
 malformed`, and then as a **rig fault** rather than a verdict.
 
 That is the failure mode a hold creates: the run that would notice is the run nobody
-makes. The default run now greps each held row's search text against its file and
-fails if the tree no longer carries it — a grep, no build, and it turns "this row is
+makes. The default run greps each held row's search text against its file and
+fails if the tree does not carry it — a grep, no build, and it turns "this row is
 not run today" into "this row could still run today". It does not check that the
 mutation still *means* what the row claims; only that it can still apply.
 
@@ -273,9 +275,9 @@ running the pristine upstream binary over the same battery, never fcfish. It pin
 each position's root `score`, `tbhits` and pv from the **depth-1** info line, and
 the `d` command's WDL and DTZ probe **with its state** — the search reads only
 whether a DTZ probe failed, so a state that differs from upstream's moves nothing
-else the gate sees. It deliberately pins neither nodes nor bestmove — upstream
-early-returns at depth 1 once the root is in the tablebase while fcfish searches
-on. Gating that would be fake parity. See [`../tools/GOLDEN_PROVENANCE.md`](../tools/GOLDEN_PROVENANCE.md).
+else the gate sees. It deliberately pins neither nodes nor bestmove: those are
+search-side, and `tb_fingerprint` keeps this gate to the prober. See
+[`../tools/GOLDEN_PROVENANCE.md`](../tools/GOLDEN_PROVENANCE.md).
 
 ### A skipped gate is not a passing gate
 
@@ -285,22 +287,24 @@ when no NNUE net is reachable. `parity` treats each as *skipped*, keeps
 going, and then **names every skipped gate in its summary line** — because
 "parity passed" printed over a silently absent linter, or over an anchor nobody
 actually checked, is exactly how a gate rots into decoration. Those four and the
-three Frama-C gates are the gates here that can be skipped; every other one runs on
-a bare toolchain with no net.
+three Frama-C gates are the gates in `parity` that can be skipped. Every other one
+fails rather than skips when its input is missing: with no net the engine refuses
+`go`, so `speedtest-check`, `perft`, `golden` and `malformed` go red.
 
 **Narrowing is a third state, and it is not skipping.** A skipped gate ran
 nothing; a narrowed one ran what its inputs allowed and says which half it could
 not reach. `tb` does this without the Syzygy corpus — discovery only, announced in
 red — and `malformed` does it the same way, running its crafted-header family and
-an empty-path control while reporting the mutated-table family unexercised. The
+the three controls that need no tables while reporting the mutated-table family
+and the clean-corpus control unexercised. The
 distinction earns its keep in both directions: a gate that FAILS for a missing
 optional resource takes the aggregate down with it for a reason unrelated to the
 change under test (`malformed` did exactly that to the blocking lane, exiting 2
 on every CI run for want of 26 KB of tables), and one that quietly passes over the
 same absence is decoration. Narrowing is how a gate stays honest about a resource
 it does not control — but only if what remains still asserts something, which is
-why `malformed` keeps a control that needs no tables rather than trading its
-control for an exit code.
+why `malformed` keeps controls that need no tables rather than trading its
+controls for an exit code.
 
 ## Regenerating a golden on a red gate launders a bug
 
@@ -333,9 +337,9 @@ It is the reason the commit body is part of the gate.
 
 `tb-cursed-update` is the one update step that refuses. Its golden holds two
 halves with different provenance: the WDL/DTZ probe results are oracle-derived,
-and the two node-limited totals below them are a **self-golden** — the oracle
-early-returns at depth 1 once the root is in a tablebase and reports `nodes 0`
-for both legs, so it cannot supply them. Only the node legs may legitimately move
+and the two node-limited totals below them are a **self-golden** — piped the way
+this gate drives fcfish, the oracle stops on the `quit` at once and reports
+`nodes 0` for both legs, so it cannot supply them. Only the node legs may legitimately move
 on an intended node-count change; a moved probe half is a prober bug.
 
 So the step re-derives the node legs **only** when the probe half already matches,
@@ -476,9 +480,9 @@ Three things about that process are easy to get wrong and cost real time:
 
 A commit in the range with no counterpart here is a result, not a gap to skip
 over silently. Say which commits those were and why in the pin-advance commit
-body — a backend this port does not carry, a C++ construct with no C23 analogue, a
+body — a backend this port does not carry, a C++ construct with no C17 analogue, a
 facility whose base was never taken — so the next resync does not re-derive the
-same nine answers.
+same answers.
 
 Three fidelity probes see three different bug classes, and each has caught one
 the others cannot:
@@ -506,14 +510,15 @@ per pick, and the prose no gate checks are in
 ## CI
 
 Six workflows in [`../.github/workflows/`](../.github/workflows). None of them
-does anything a developer cannot reproduce with `./build.sh` (or, for the
-upstream-check lane, `tools/upstream_map.py` directly, and for the site, the two
-commands [writing.md](writing.md#the-set) gives); anything that diverges is a bug
-in the workflow file.
+does anything a developer cannot reproduce with `./build.sh` (or with the `tools/`
+script or engine command a step runs directly — `tools/resync_worklist.py` in the
+upstream-check lane, `tools/valgrind.sh`, `tools/uci_fuzz.py` — and for the site,
+the two commands [writing.md](writing.md#the-set) gives); anything that diverges is
+a bug in the workflow file.
 
 ### `fcfish_parity.yml` — the blocking lane
 
-Runs on every push and PR, with eight jobs:
+Runs on a push to `main`, on every pull request and on dispatch, with eight jobs:
 
 - **`fmt`** — split out and run first because it is the cheapest signal. It
   duplicates the `fmt` inside `parity` on purpose: whitespace drift caught in a
@@ -537,24 +542,28 @@ Runs on every push and PR, with eight jobs:
   extension pinned at v0.5.1, so a `uses:` with no entry, or a tag moved off its
   commit, fails here. After a change to a `uses:`, run `gh actions-lock` to write
   the entry; nobody edits the file by hand.
-- **`parity`** — `./build.sh parity`, after asserting the installed clang is new
-  enough for the C17 the tree uses. The pin is explicit so a toolchain regression
-  is attributable to a commit rather than to a floating runner image.
+- **`parity`** — `./build.sh parity`, after asserting the installed clang is the
+  pinned major, which the `fmt` gate inside `parity` depends on. The pin is explicit
+  so a toolchain regression is attributable to a commit rather than to a floating
+  runner image.
 
-  It fetches two RESOURCES first, and both are best effort by design: the NNUE net
-  (cached; without it `signature` and `simd-scalar` skip) and the
-  Syzygy tables, `tb-fetch 5` — the 26 KB 3-man set, without which `tb` and
-  `malformed` narrow, and the 24 MB 5-man one that `tb-cursed` needs. Neither is
-  this project's dependency to be held hostage by, so a mirror that is down costs
-  coverage the run announces rather than a red blocking lane: `tb-cursed` runs as
-  its own step after `parity` and turns its exit 127 into a warning. What that buys
-  is the difference between a lane that is green and one that checked what it
-  claims: before the tables were fetched here, `tb` had only ever asserted
-  discovery in CI, and the cursed-win branches had never run in it at all. The
-  tables are cached on the text of `do_tb_fetch`, and saved only after a complete
-  fetch.
-- **`sanitizers`** — ASan+UBSan over paths `parity`'s test binary never reaches:
-  the release search at bench depth and the perft path through `shell/`. Kept
+  It fetches two RESOURCES first. The NNUE net is cached and required: `net-fetch`
+  has no fallback, so a failed fetch fails the job. The Syzygy tables are best
+  effort by design: `tb-fetch 5` — the 26 KB 3-man set, without which `tb` and
+  `malformed` narrow, and the 24 MB 5-man one that `tb-cursed` needs. A tablebase
+  mirror is not this project's dependency to be held hostage by, so a mirror that
+  is down costs coverage the run announces rather than a red blocking lane:
+  `tb-cursed` runs as its own step after `parity` and turns its exit 127 into a
+  warning. What that buys is the difference between a lane that is green and one
+  that checked what it claims: without the tables `tb` asserts discovery only, and
+  the cursed-win branches do not run at all. The tables are cached on the text of
+  `do_tb_fetch`, and saved only after a complete fetch.
+
+  After `tb-cursed` the job runs `arch-determinism`, `async-check` and
+  `negative-control`, each as its own step.
+- **`sanitizers`** — the unit suite again, then ASan+UBSan over paths `parity`'s
+  test binary never reaches: the release search, through a shallow `bench 4`, and
+  the perft path through `shell/`. Kept
   separate because the instrumented binary is roughly an order of magnitude
   slower.
 - **`gcc`** — the second-compiler lane, and the subtlest gate here. It builds with
@@ -569,14 +578,13 @@ Runs on every push and PR, with eight jobs:
   [idiomatic-c.md](idiomatic-c.md) are rules and not preferences.
 
   **It runs one pinned version, `gcc-15`, not the runner's default.** The default
-  moved from 13 to 14 underneath this workflow while its own comment still
-  described gcc-13, so the lane was not testing what it claimed. gcc-15 installs on
-  the `ubuntu-26.04` image every job pins, the release the development host runs.
-  A `gcc-13` row ran beside it and took the same `detect_std_flag` branch,
-  `-std=c17`, so it built the same tree under the same flags; it is gone, because
-  "a separate optimiser" is true of every gcc release and would justify any number
-  of rows. The job asserts that `-std=c17` is still accepted, so it cannot slip
-  onto the `-std=c11` fallback, which no lane exercises.
+  moves with the image, and a lane whose compiler drifts stops testing what its
+  comment claims. gcc-15 installs on the `ubuntu-26.04` image every job pins, the
+  release the development host runs. It is one version, not a matrix: a second gcc
+  row takes the same `detect_std_flag` branch, `-std=c17`, and builds the same tree
+  under the same flags, and "a separate optimiser" is true of every gcc release and
+  would justify any number of rows. The job asserts that `-std=c17` is still
+  accepted, so it cannot slip onto the `-std=c11` fallback, which no lane exercises.
 
   It also asserts that gcc still accepts
   `-Werror=enum-conversion`. That flag is how the enum tier described in
@@ -595,14 +603,14 @@ Runs on every push and PR, with eight jobs:
 
 ### `fcfish_framac.yml` — the Frama-C lane
 
-Runs on every push and PR, one job. `parity` runs the `frama-c`, `eva` and `wp`
-gates, but a runner without the opam switch exits each **127** and reports it
-skipped — so `parity` proves nothing about the analysis. This lane installs
-Frama-C and Z3 (via opam, exactly as [frama-c.md](frama-c.md) documents) and
-runs the three for real: the tree parses under the kernel, Eva finds no alarm over
-the harnessed helpers, and WP + Z3 discharge every ACSL contract. The ~40-minute
-build of Frama-C and its dependencies is cached on `~/.opam` keyed on the workflow
-file, so only a cold cache pays it. It needs no net and no compiled engine — the
+Runs on a push to `main`, on every pull request and on dispatch, one job. `parity`
+runs the `frama-c`, `eva` and `wp` gates, but a runner without the opam switch
+exits each **127** and reports it skipped — so `parity` proves nothing about the
+analysis. This lane installs Frama-C and Z3 (via opam, as [frama-c.md](frama-c.md)
+documents) and runs the three for real: the tree parses under the kernel, Eva finds
+no alarm over the harnessed helpers, and WP + Z3 discharge every ACSL contract. The
+~40-minute build of Frama-C and its dependencies is cached on `~/.opam` keyed on the
+workflow's `OPAM_CACHE_KEY`, so only a cold cache pays it. It needs no net and no compiled engine — the
 gates analyse the sources directly. There is no official Frama-C Action; opam is
 the reproducible install.
 
@@ -652,14 +660,14 @@ symbolizing each newly-covered function costs seconds per call, and this job had
 been executing **three inputs** per 30 seconds of budget — a ten-minute
 run that fuzzed nothing while reporting a clean pass.
 
-**An exit code cannot tell "found nothing" from "fuzzed nothing", so the steps no
-longer rely on one.** Each lane reads back its own
+**An exit code cannot tell "found nothing" from "fuzzed nothing", so the steps do
+not rely on one.** Each lane reads back its own
 `stat::number_of_executed_units` and fails below a floor of roughly 1–2% of what
 that lane clears locally — low enough that a slow runner passes, high enough that
 a stalled one cannot, and a missing count fails too, because it means the run
 never reached its summary. Verified in both directions rather than assumed: with
-`-print_funcs=0` removed, the search lane reproduces the historical stall at 3
-inputs and the step now exits 1. zfish reached the same conclusion from the other
+`-print_funcs=0` removed, the search lane reproduces the stall at 3 inputs and
+the step exits 1. zfish reached the same conclusion from the other
 side — its fuzzer prints no total at all, so it decodes the coverage file's
 header instead (zfish `d2757e77`).
 

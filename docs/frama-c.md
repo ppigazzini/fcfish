@@ -61,7 +61,7 @@ opam install alt-ergo      # 2.6.x; the historical Frama-C default, pure OCaml
 why3 config detect
 
 # CVC5 ships as a static release *archive* (a .zip holding bin/cvc5), not a bare
-# binary -- the old bare-binary asset now 404s, and `curl -L -o` would save the
+# binary -- a bare-binary asset URL 404s, and `curl -L -o` would save the
 # "Not Found" page as the executable.
 mkdir -p ~/.local/bin
 curl -fsSL -o /tmp/cvc5.zip \
@@ -90,8 +90,8 @@ re-run it.
 
 ### Versions and one caveat
 
-The tree is developed against **Frama-C 32.1 (Germanium)**, **Z3 4.16**, and
-**Why3 1.8**. Why3 1.8 recognises Alt-Ergo `2.5.4`–`2.6.x`; an older Alt-Ergo (e.g.
+The tree is developed against **Frama-C 32.1 (Germanium)**, **Z3 5.1**, and
+**Why3 1.8**; the CI lane pins Frama-C and takes whatever Z3 opam resolves. Why3 1.8 recognises Alt-Ergo `2.5.4`–`2.6.x`; an older Alt-Ergo (e.g.
 `2.4.3`) still runs but Why3 flags it as an unrecognised version and it is slow on
 bitvector goals — install `2.6.x` via opam as above. The `wp` gate uses Z3 precisely
 because it is the fastest of the three on the arithmetic goals fcfish gives it.
@@ -111,7 +111,8 @@ opam clean --cache --logs
 ## Using Frama-C in fcfish
 
 Three `./build.sh` steps drive Frama-C. Each is a gate in `parity`; each exits `127`
-(→ *skipped*) when frama-c — or, for `wp`, Z3 — is absent.
+(→ *skipped*) when frama-c — or, for `wp`, every prover WP can race (Z3 and
+Alt-Ergo) — is absent.
 
 | Step | Plugin | Proves |
 | --- | --- | --- |
@@ -133,8 +134,9 @@ harnesses — the board/NNUE [`eva_harness.c`](../tools/framac/eva_harness.c), t
 
 ### The analyser setup
 
-Three choices in the scripts are what make the tree analysable at all; they are the
-same for every gate:
+Three choices in the scripts are what make the tree analysable at all. The first two
+are the same for every gate; the third is `parse.sh`'s and `eva.sh`'s, since none of
+the sources `wp.sh` reads needs it:
 
 - **`-machdep gcc_x86_64`.** It matches the clang/gcc target the engine ships on, so
   the `__builtin_*` bit operations resolve and the 64-byte `alignas(CACHE_LINE_SIZE)`
@@ -149,9 +151,12 @@ same for every gate:
   Frama-C's bundled libc omits, so `src/platform/thread.c` and `numa.c` parse. It is
   seen only by the analyser, never by clang or gcc. It also maps the `__builtin_memcpy` the NNUE SIMD load/store use onto the spec-carrying libc `memcpy`, so Eva tracks initialisation through the copy.
 
-One construct the kernel cannot represent is the 128-bit multiply in
-`src/engine/search/tt.c` (`mul_hi64`); it carries a `#ifdef __FRAMAC__` 64-bit
-equivalent, compiled only under the analyser and never into the shipped engine.
+Three constructs the kernel cannot represent carry an `__FRAMAC__` arm, compiled
+only under the analyser and never into the shipped engine: the 128-bit multiply in
+`src/engine/search/tt.h` (`tt_mul_hi64`), which takes a 64-bit schoolbook
+equivalent; the 32-byte vector pack in `src/engine/board/position.h`
+(`pos_pack_placement`), which packs a byte at a time; and the two clang loop pragmas
+in `src/engine/eval/nnue/nnue_accumulator.c`, which the kernel rejects.
 
 ### Eva versus WP: which helper goes where
 
@@ -172,15 +177,16 @@ helpers between them along one line — **whether the function does bit-twiddlin
   So WP takes the **non-bitwise** helpers — `piece_value` (no out-of-bounds table
   read, exact value per piece type), `mate_in`/`mated_in` (exact value, score
   bounds), `score_classify` in `src/engine/board/score.c` (a valid classification, no INT32_MIN negation overflow), `stats_update` in `src/engine/search/history.h` (the gravity update keeps
-  `|entry| <= D`, so the int16 history storage never overflows), `stat_malus` in
-  `src/engine/search/history.c` (the search malus stays `<= 2244`, inside every
-  history clamp band, with no overflow), `correction_history_bonus`,
-  `prior_bonus_scale`, `prior_scaled_bonus_base`, `razor_margin`,
+  `|entry| <= D`, so the int16 history storage never overflows), `stat_malus`,
+  `correction_history_bonus`, `prior_bonus_scale`, `prior_scaled_bonus_base`,
+  `tt_move_history_depth_bonus`, `tt_move_history_match_bonus`, `razor_margin`,
   `null_move_reduction`, `move_count_limit`, `to_corrected_static_eval`,
   `futility_return`, `qsearch_stand_pat_blend`, `qsearch_fail_high_blend` and
   `qsearch_futility_base` in
-  `src/engine/search/search_common.c` (a correction bonus in `[-264, 264]`, a prior
-  bonus that never goes negative, a scaled-bonus base `<= 1217`, a linear razor margin free of
+  `src/engine/search/search_common.c` (a search malus `<= 2244`, inside every
+  history clamp band, with no overflow; a correction bonus in `[-264, 264]`, a prior
+  bonus that never goes negative, a scaled-bonus base `<= 1217`, the two TT-move
+  history bonuses bounded and exact, a linear razor margin free of
   overflow, a null-move reduction whose static-eval excess over
   beta is exact and overflow-free for Value-band inputs, and a move-count limit that stays `>= 1` with its
   `2 - improving` divisor proved never zero, both for a search depth in `[0, MAX_PLY]`;
@@ -206,8 +212,9 @@ installed. `wp.sh` analyses `tt.c` only for that one function; its atomic and
   the function's precondition as the interval it is given. Re-run `./build.sh eva`;
   the gate fails on any alarm or any unproven `//@ assert`.
 - **A new WP contract:** write the `/*@ requires/assigns/ensures */` above the
-  function, include its header in `wp_driver.c` if not already, and add the function
-  name to `FCTS` in `wp.sh`. Re-run `./build.sh wp`; the gate fails unless every goal
+  function, include its header in `wp_driver.c` if not already (or, for a body in a
+  `.c` file, add that file to `WP_SOURCES` in `wp.sh`), and add the function name to
+  `FCTS` in `wp.sh`. Re-run `./build.sh wp`; the gate fails unless every goal
   is proved. Keep WP to non-bitwise functions — a shift-heavy contract will time out.
 
 Run all three at once, alongside the rest of the battery, with `./build.sh parity`.

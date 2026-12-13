@@ -29,11 +29,12 @@ The intended stack is `shell -> platform -> engine`, engine at the bottom.
 engine, so it is allowed to depend on engine types, not the other way round.
 
 **Inside `engine/` there is no further layering rule**, and one edge relies on that:
-`board/position.c` includes `search/tt.h` and `search/history.h` so the make can
-issue the child's transposition and history prefetches from the point its keys become
-final, which is where upstream issues them (`position.cpp:1006-1010`). Upstream's
-`position.cpp` includes `tt.h` and `history.h` for exactly the same reason. Hoisting
-those prefetches out to the caller — which is what the port did before — costs the
+`board/position.c` includes `search/history.h` so the make can issue the child's
+history prefetches from the point its keys become final, which is where upstream
+issues them (`position.cpp:1072-1076`). Upstream's `position.cpp` includes
+`history.h` for exactly the same reason. The child's TT cluster is prefetched
+earlier, by `search_do_move` before the make, as upstream's `Worker::do_move` does
+(`search.cpp:706`). Hoisting the history prefetches out to the caller costs the
 lead time the rest of the make would have given them, and no counter here can see it:
 callgrind does not model prefetch at all, and a prefetch retires as one instruction.
 
@@ -71,7 +72,7 @@ pointer, the host registers an implementation before the first search.
 | [`option_source.h`](../src/engine/search/option_source.h) | `search_set_option_source` | the live UCI option table |
 | [`time_source.h`](../src/engine/search/time_source.h) | `search_set_time_source` | the monotonic clock |
 | [`arena_source.h`](../src/engine/state/arena_source.h) | `search_set_arena_source` | the page allocator behind the TT, the history banks, each worker and the NNUE eval/accumulator arenas |
-| [`worker_set.h`](../src/engine/search/worker_set.h) / [`pool_source.h`](../src/engine/search/pool_source.h) | `worker_pool_install` | the Lazy-SMP worker set on real OS threads, and the pool-summed counters `check_time`, `output_pv` and the best-move-change collection read |
+| [`worker_set.h`](../src/engine/search/worker_set.h) / [`pool_source.h`](../src/engine/search/pool_source.h) | `worker_pool_install` | the Lazy-SMP worker set on real OS threads, and the pool-summed counters `check_time`, `search_emit_pv` and the best-move-change collection read |
 | [`tb_source.h`](../src/engine/search/tb_source.h) | `syzygy_option_install` | the Syzygy WDL probe and the loaded cardinality |
 
 **Three things have to hold together or a seam leaves its symbol in the link line**,
@@ -88,8 +89,8 @@ and the middle one is the one that gets missed:
   is heap corruption with no diagnostic.
 
 Each seam's default is a working implementation rather than a stub, which is what
-lets `engine/` search on its own: the test binary links no platform object and runs
-the one-worker set in
+lets `engine/` search on its own: the test binary registers no host seam, so its
+searches run the one-worker set in
 [`worker_set.c`](../src/engine/search/worker_set.c) over a malloc-backed arena.
 What it cannot do is spawn a second thread, and `resize` says so by refusing a
 count above one instead of quietly searching with fewer workers than asked for.
@@ -110,9 +111,9 @@ by inspection.
 
 | Use | Owner | What the boundary supplies |
 | --- | --- | --- |
-| Compile and link-test the whole engine with no shell, and engine alone with no platform either | `./build.sh zone-check`, `./build.sh engine-standalone` | `ENGINE_SOURCES` (or, for `engine-standalone`, `engine/` alone) linked with a stub `main` and zero shell/platform symbols on the command line |
+| Compile and link-test the whole engine with no shell, and engine alone with no platform either | `./build.sh zone-check`, `./build.sh engine-standalone` | `ENGINE_SOURCES` linked with a stub `main` and no shell object on the command line; for `engine-standalone`, the `engine/` objects alone, with no platform object and no `main` |
 | Gates that test the algorithm rather than the protocol | [`tests/test_main.c`](../tests/test_main.c) | The unit suite calls `search_go`/`perft` directly — no UCI text, no subprocess — so a search regression is caught with the command loop entirely out of the way |
-| A reproducible search under a substituted platform | the seams' headless defaults in [`search_common.c`](../src/engine/search/search_common.c) | `search_go` in the unit tests runs with nothing installed: `option_zero_by_name`, `time_default_now`, `tb_unavailable`/`tb_unavailable_pos` and the one-worker `worker_set.c` are the whole platform it gets |
+| A reproducible search under a substituted platform | the seams' headless defaults in [`search_common.c`](../src/engine/search/search_common.c), and `install_seams` in [`search.c`](../src/engine/search/search.c) | `search_go` in the unit tests runs with no host seam registered: `facade_option_int` (which `install_seams` binds when no option table is), `time_default_now`, `tb_unavailable`/`tb_unavailable_pos` and the one-worker `worker_set.c` are the whole platform it gets |
 | Porting to a new OS | [`src/platform/`](../src/platform) | The engine issues no OS call directly, so a new target is a platform-zone change; [`simd.h`](../src/engine/eval/nnue/simd.h)'s vector kernels lower to NEON with no source change either |
 | Coverage-guided, in-process fuzzing of the real search tree | [`tools/fuzz_search.c`](../tools/fuzz_search.c), `./build.sh fuzz-search` | Links `ENGINE_SOURCES` against libFuzzer's driver instead of a stub `main`. One iteration plays a fuzzer-selected random-legal-move walk from the start position, then calls `search_go` directly at a shallow depth under ASan+UBSan — no shell, no subprocess, no UCI text, unlike [`tools/uci_fuzz.py`](../tools/uci_fuzz.py) (below) |
 
@@ -128,8 +129,8 @@ findings, not a permanent state.
   SPSA or sweep harness would drive; nothing here drives it without a UCI
   round trip per evaluation.
 
-[`tools/uci_fuzz.py`](../tools/uci_fuzz.py) (run nightly by `fcfish_fuzz.yml`)
-is a different, still-valuable thing, not a weaker version of
+[`tools/uci_fuzz.py`](../tools/uci_fuzz.py) (run by `fcfish_fuzz.yml`, on
+`workflow_dispatch` only: its nightly schedule is commented out) is a different, still-valuable thing, not a weaker version of
 `fuzz_search.c`: it fuzzes the UCI **text protocol** against the shipped
 binary over a pipe, so it covers the parser and the command loop
 `fuzz_search.c` never reaches (`fuzz_search.c` never runs a byte through
@@ -150,9 +151,11 @@ compilation-unit boundaries, and the release build is `-flto`
 ablation:
 
 - Grepping every per-node file (`search_main.c`, `search_qsearch.c`,
-  `movepick.c`, `history.c`, `tt.c`) for a seam symbol finds exactly one call
-  site: `TbProbeWdlPos`, in `search_main.c`'s Step 7, gated on
-  `tb_config.cardinality != 0`.
+  `movepick.c`, `history.c`, `tt.c`) for a seam symbol finds exactly one per-node
+  call site: `TbProbeWdlPos`, in `search_main.c`'s Step 7, gated on
+  `tb_config.cardinality != 0`. The other hits are `ArenaAlloc`/`ArenaFree` in
+  `tt.c` and `history.c`, which run when the table or the history bank is
+  allocated, never per node.
 - `TimeNowMs` and `PoolCounters` are reached from the per-node path only
   through `check_time` (`search_control.c`), which decrements a counter and
   returns immediately on every call but one in at most 512 — the per-node
@@ -167,12 +170,13 @@ the search if a seam sat on the per-node path unthrottled.
 
 **The limit — one seam does sit there, and no gate can see it.**
 `TbProbeWdlPos` is real per-node cost only when `tb_config.cardinality != 0`,
-which requires a `SyzygyPath` — and `bench`, the signature anchor, and every
-golden run all run with **no** `SyzygyPath`, so `cardinality` is 0 by
+which requires a `SyzygyPath` — and `bench`, the signature anchor and
+`perf-budget` all run with **no** `SyzygyPath`, so `cardinality` is 0 by
 construction and the call never fires. The coverage is a property of the
 *workload*, not of the seam: with tablebases loaded, Step 7 becomes a live
-per-node indirect call where upstream makes a direct one, and nothing in
-this tree has measured that case. Treat "the seam layer is free" as unproven
+per-node indirect call where upstream makes a direct one. `perf-budget-tb` and
+the `tb` gates run that workload, and none of them sets the indirect call
+against a direct one. Treat "the seam layer is free" as unproven
 for a Syzygy-loaded search until an ablation says otherwise. It is also
 worth stating plainly that no instruction-ratio comparison in this tree
 isolates the seams from anything else — the aggregate bounds all structural
@@ -255,8 +259,9 @@ link.
 
 ## The composition root
 
-[`src/shell/main.c`](../src/shell/main.c) is the composition root. It is the only
-file that may include across every zone, and nothing includes it.
+[`src/shell/main.c`](../src/shell/main.c) is the composition root: it initialises
+the static tables and hands control to `uci_loop`, whose `engine_init`
+([`engine.c`](../src/shell/engine.c)) registers the seams. Nothing includes it.
 
 ```c
 int main(int argc, char **argv) {
@@ -279,16 +284,18 @@ int main(int argc, char **argv) {
    the std-only leaf; it holds no attack tables.
 2. `attacks_init()` builds the slider lookup in
    [`src/engine/board/attacks.c`](../src/engine/board/attacks.c) and derives
-   `PseudoAttacks`, `PawnAttacksBB`, `BetweenBB` and `LineBB` from it. **Which
-   lookup depends on the ISA**: at avx2 and above it fills the 64 `DualMagic`
-   structs and the rank-attack table for hyperbola quintessence, below that it runs
-   the magic search. Both are always initialised in this step; see
-   [engine-board.md](engine-board.md).
+   `PseudoAttacks`, `PawnAttacksBB`, `BetweenBB` and `LineBB` from it. **What it
+   builds depends on the ISA**: the magic search runs at every tier, and
+   `attacks_bb` reads its tables; at avx2 and above this step also fills the 64
+   `DualMagic` structs and the rank-attack table that `both_attacks_bb` runs
+   hyperbola quintessence over. See [engine-board.md](engine-board.md).
 3. `threats_init()` builds `InverseRayPassBB` in
    [`src/engine/board/threats.c`](../src/engine/board/threats.c), which reads the
    attack tables step 2 just filled.
-4. `position_init()` fills the Zobrist tables in
-   [`src/engine/board/position.c`](../src/engine/board/position.c) from a
+4. `position_init()` (in
+   [`src/engine/board/position.c`](../src/engine/board/position.c)) draws the
+   Zobrist tables through `zobrist_init`
+   ([`src/engine/board/zobrist.c`](../src/engine/board/zobrist.c)) from a
    fixed-seed generator. Only after this may any `Position` exist. `pos_set` calls
    `set_extra_bitboards`, which reads `PseudoAttacks` and `BetweenBB`.
 
@@ -309,7 +316,7 @@ because the UCI layer owns the `EvalFile` option. See
 `uci_loop` returns.
 
 A `Position` built before step 2 does not crash. It reads zeroed attack sets, so
-`slider_blockers` finds no snipers, `set_extra_bitboards` finds no checkers, and
+`slider_blockers` finds no snipers, `pos_set` finds no checkers, and
 `generate` emits no piece moves. The engine comes up, answers `uci`, accepts
 `position`, and searches a board on which nothing attacks anything — a failure that
 presents as a search bug, not a startup bug. That is why the order is stated in
@@ -319,7 +326,8 @@ reading the call sequence.
 **`repetition_init` runs inside `position_init`, not beside it.**
 [`src/engine/board/repetition.c`](../src/engine/board/repetition.c) builds the
 Robin Hood table of reversible one-piece move keys, which `pos_upcoming_repetition`
-probes at the top of every non-root node. The table is a pure function of the
+probes at the top of every non-root node, quiescence included, whose alpha is
+below a draw. The table is a pure function of the
 Zobrist psq and side keys, so it is built where those keys are drawn and takes them
 as arguments rather than re-deriving them — a second independently seeded PRNG copy
 is exactly the drift it cannot survive. Leaving it uninitialised does not fail
@@ -338,21 +346,22 @@ perft-divide lines through a function pointer installed by the shell:
 // src/engine/search/search.h — the leaf declares the seam.
 void search_set_output(void (*emit)(const char *line));
 
-// src/shell/uci.c — the composition root injects the real sink at startup.
-search_set_output(emit_stdout);
+// src/shell/engine.c — engine_set_output forwards the sink uci_loop hands it
+// (uci_output_emit_line) before engine_init runs.
+search_set_output(emit_line);
 ```
 
-`Emit` starts as `NULL` and `emit_line` checks it, so an unregistered sink is
-silence, not a crash. That is the correct default for a library — but note the
+`Emit` starts as `NULL` and `facade_print_line` checks it, so an unregistered sink
+is silence, not a crash. That is the correct default for a library — but note the
 consequence: a gate that forgets to install a sink sees a search that runs and
 prints nothing, which looks like a hung engine rather than a wiring bug.
 
-This seam is why `engine/` links without `shell/`, and why a future in-process gate
-can capture search output without spawning a subprocess. The clock now has the same
-treatment — `time_source.h` and `search_set_time_source`, installed from
-`engine_init` — so output and time are injected the same way. The services that
-still are not are the arena allocator, the thread pool and NUMA; the dashed edge
-above counts them.
+This seam is why `engine/` links without `shell/`, and why an in-process gate
+can capture search output without spawning a subprocess. Every other host service
+the engine uses arrives the same way, through the six seams above — the clock
+(`time_source.h`), the arena allocator (`arena_source.h`), the thread pool and the
+NUMA binding behind it (`worker_set.h`), the option table and the tablebase probe —
+so the zone diagram has no engine→platform edge to draw.
 
 ## How a search flows
 
@@ -396,13 +405,15 @@ flowchart TD
     AB -.->|"every 512 nodes"| CL
 ```
 
-`uci_loop` parses a `go` line into a `SearchLimits` and calls `search_go`.
-`search_go` resolves the time budget once through `search_tm_init`, seeds a legal
-move, then deepens: each iteration runs `alphabeta` from the root, reads the best
-move back out of the TT, and emits one `info` line through the sink. `alphabeta`
-recurses, dropping into `qsearch` at depth zero; both pull moves from the staged
-`MovePicker`, apply them with `pos_do_move`/`pos_undo_move`, and score leaves with
-`evaluate`.
+`uci_loop` parses a `go` line into a `SearchLimits` and hands it, through
+`engine_go`, to `search_go_start`, which runs the search on worker 0's thread
+(`search_go` is the same call, waited out). The search resolves the time budget
+once through `search_tm_init`, then deepens in `iterative_deepening`: each
+iteration runs `search_node` from the root, re-sorts the root moves, and emits its
+`info` lines through the sink; the best move is the first root move's PV head.
+`search_node` recurses, dropping into `qsearch_node_pv`/`qsearch_node_nonpv` at
+depth zero; both pull moves from the staged `MovePicker`, apply them with
+`pos_do_move`/`pos_undo_move`, and score positions through `search_evaluate`.
 
 Each real make/unmake in that recursion is bracketed by `eval_acc_push` /
 `eval_acc_pop`, so `pos_do_move` writes its NNUE delta straight into the
@@ -419,8 +430,9 @@ signature gate meaningful.
 
 Nothing on that path allocates. The move lists are `ExtMove list[MAX_MOVES]`
 automatics and the `StateInfo` per ply is an automatic in the recursing frame; the
-engine's three heap blocks — the transposition table, the NNUE accumulator stack and
-the refresh cache — are all allocated once, outside any search.
+engine's large heap blocks — the transposition table, the shared history bank, each
+worker block and each worker's NNUE accumulator stack and refresh cache — are taken
+through the arena seam, never inside the recursion.
 
 ## What is on disk but not in the binary
 
@@ -430,9 +442,9 @@ that rather than trusting this paragraph.
 
 The shell is the zone where that is easiest to doubt, because two of its files look
 like alternatives to each other and are not: `engine.c` owns the session — the
-position and its `StateList` chain, the option table and its on-change callbacks,
-the resident net, the search wiring — and `uci.c` is the transport over it, holding
-no engine state. Both are in `SOURCES`. [shell.md](shell.md) describes the
+position and its `StateList` chain and the search wiring, with the option table and
+its on-change callbacks in `engine_options.c` and the resident net in
+`engine_nnue.c` — and `uci.c` is the transport over it, holding no engine state. Both are in `SOURCES`. [shell.md](shell.md) describes the
 split.
 
 The zone diagram above is the shape all of that lands into.

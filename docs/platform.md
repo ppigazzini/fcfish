@@ -21,32 +21,31 @@ Every module is in the build.
 | --- | --- | --- | --- |
 | [`clock.c`](../src/platform/clock.c) | **yes** | **yes** | `now_ms`, the one clock the engine reads |
 | [`memory.c`](../src/platform/memory.c) | **yes** | **yes** | large-page aligned allocation and the page-allocator seam |
-| [`thread_runtime.c`](../src/platform/thread_runtime.c) | **yes** | **yes** | the mutex / condition-variable / atomic primitives |
+| [`thread_runtime.c`](../src/platform/thread_runtime.c) | **yes** | **yes** | the mutex / condition-variable primitives; the atomics live in the engine zone's `src/engine/state/atomic.h`, which `thread_runtime.h` re-exports |
 | [`thread.c`](../src/platform/thread.c) | **yes** | **yes** | one OS thread and its idle-loop handshake |
 | [`thread_pool.c`](../src/platform/thread_pool.c) | **yes** | **yes** | the Lazy-SMP worker pool, the shared stop flag, the NUMA binding plan |
-| [`numa.c`](../src/platform/numa.c) | **yes** | **yes** | the NUMA topology model: `NumaConfig`, `from_system`, the L3-aware partition |
+| [`numa.c`](../src/platform/numa.c) | **yes** | **yes** | the NUMA topology model: `NumaConfig`, `numa_config_from_system`, the L3-aware partition |
 | [`numa_replication.c`](../src/platform/numa_replication.c) | **yes** | **yes** | the `NumaReplicationContext` registry: `numa_context_init`, `numa_context_attach`, `numa_context_detach`, `numa_context_set_config`, plus `numa_execute_on_node` and `numa_distribute_threads_among_nodes` |
 | [`worker_pool.c`](../src/platform/worker_pool.c) | **yes** | **yes** | constructs the pool; `Threads` above 1 runs that many workers over one root |
 | [`tablebase.c`](../src/platform/tablebase.c) | **yes** | **yes** | the Syzygy facade the engine and shell call |
 | [`syzygy/`](../src/platform/syzygy) | **yes** | **yes** | the prober: `tables.c`, `encode.c`, `decode.c`, `registry.c`, `wdl.c`, `probe.c` |
 
-**The two columns are different claims, and both are now true of every row.** Being
+**The two columns are different claims, and both are true of every row.** Being
 in `SOURCES` means the module compiles under the full warning set, links into
 `zone-check`, and can be reached by `./build.sh test` — the thread pool and the
 NUMA config are covered by unit tests and by `./build.sh tsan`. Being *driven by the
 search* means the engine's behaviour changes when the module does, and for the
-thread and NUMA rows it now does: `worker_pool.c` constructs the pool, so
+thread and NUMA rows it does: `worker_pool.c` constructs the pool, so
 `Threads` above 1 runs that many workers over one root.
 
-**How the pool is driven.** Lazy-SMP was not just a matter of calling
-`thread_pool_set`. Every piece of per-worker state that was a file-scope global —
-the `SearchCtx`, the `Histories` block, and the accumulator stack, refresh cache
-and scratch dirty-piece records — now lives in the `SearchWorker` block, one per
-thread, so running N workers is parallel search rather than a data race on the
-history tables and one shared NNUE accumulator. The node sum, the thread vote and
-`best_move_changes` route through a seam that answers with thread 0's own values at
-`Threads 1`, which is what keeps the anchor bit-exact. The per-worker layout that
-state moved to is [`src/engine/state/`](../src/engine/state).
+**How the pool is driven.** Lazy-SMP is more than a call to `thread_pool_set`.
+Every piece of per-worker state — the `SearchCtx`, the `Histories` block, and the
+accumulator stack, refresh cache and scratch dirty-piece records — lives in the
+`SearchWorker` block, one per thread, so running N workers is parallel search rather
+than a data race on the history tables and one shared NNUE accumulator. The node sum,
+the thread vote and `best_move_changes` route through a seam that answers with thread
+0's own values at `Threads 1`, which is what keeps the anchor bit-exact. The
+per-worker layout is [`src/engine/state/`](../src/engine/state).
 
 ## What each module does
 
@@ -73,31 +72,33 @@ which the kernel is required to hand over zeroed.
 
 **It aligns the PAYLOAD to a large page, not the mapping, and the difference is the
 whole point of the seam.** mmap hands back a 2 MiB-aligned base for a mapping this
-size; the allocator used to return `base + 64` so it could keep a size header there,
-which threw that away. Every block on the seam — the transposition table, the shared
-history bank, each worker block, the NNUE arenas — then started 64 bytes past a page
-boundary, and two things followed: transparent huge pages could never back the
-region, because promotion needs a 2 MiB-aligned start, so the `MADV_HUGEPAGE` hint
-two lines below the offset was **inert on every allocation it was written for**; and
-every TT cluster's cache-set index was skewed relative to its page.
+size, and a size header kept at a fixed offset ahead of the payload — `base + 64` —
+throws that away. Every block on the seam — the transposition table, the shared
+history bank, each worker block, the NNUE accumulator arenas — would then start 64
+bytes past a page boundary, and two things follow: transparent huge pages can never
+back the region, because promotion needs a 2 MiB-aligned start, so the
+`MADV_HUGEPAGE` hint is **inert on every allocation it is written for**; and every
+TT cluster's cache-set index is skewed relative to its page.
 
-It now over-allocates by one large page, aligns the payload up, and keeps the two
-header words (mapping base and length) immediately ahead of it, so `page_free` needs
-neither a size from the caller nor a fixed offset back to the mapping. The `madvise`
-covers the aligned payload, which is the region the kernel can actually promote.
+`map_large_aligned` over-allocates by one large page, aligns the payload up, and
+keeps the two header words (mapping base and length) immediately ahead of it, so
+`page_free` needs neither a size from the caller nor a fixed offset back to the
+mapping. The `madvise` covers the aligned payload, which is the region the kernel can
+actually promote.
 
-**Both surfaces map their blocks, and that took a gate away.** `page_alloc` has
-always been mmap-backed; `aligned_large_pages_alloc` served its blocks from
-`posix_memalign` until upstream `7ab49b9b` moved off the malloc arena for the NUMA
-reason (an arena outlives the thread that made it and can be handed to a thread bound
-elsewhere), and this port followed. The cost is that **neither leak checker in this
-tree can see either surface**: LeakSanitizer walks the malloc heap and valgrind's
-memcheck reports a definite leak only for allocations it intercepts, so an anonymous
-mapping is outside both.
+**Both surfaces map their blocks, and that takes a gate away.** `page_alloc` and
+`aligned_large_pages_alloc` share `map_large_aligned`; upstream maps its large
+blocks too since `7ab49b9b`, for the NUMA reason (a malloc arena outlives the thread
+that made it and can be handed to a thread bound elsewhere). Nothing in `src/` calls
+`aligned_large_pages_alloc`; `test_page_allocator` is its one caller. The cost is
+that **neither leak checker in this tree can see either surface**: LeakSanitizer
+walks the malloc heap and valgrind's memcheck reports a definite leak only for
+allocations it intercepts, so an anonymous mapping is outside both.
 
-That is measured rather than assumed. With `page_free_default` cut down to
-`(void) ptr;`, `./build.sh test`, `tools/valgrind.sh` and **every gate in
-`./build.sh parity`** pass over a build that never releases an arena.
+That was measured rather than assumed, before the counter below existed: with
+`page_free_default` cut down to `(void) ptr;`, `./build.sh test`,
+`tools/valgrind.sh` and **every gate then in `./build.sh parity`** passed over a
+build that never releases an arena.
 
 `memory_live_mappings` is the replacement: one counter, incremented on every
 successful map and decremented on every unmap, read by `test_page_allocator` over
@@ -108,15 +109,17 @@ keeps it one. The end-byte writes are the other half: they are what catches a pa
 starting inside the header or a mapping short of the rounded size, which the
 sanitizers do see once something touches the ends.
 
-**Everything hot goes through this seam — check `/proc/PID/maps` when adding an
-allocation.** The pinned oracle 2 MiB-aligns its 256 MB table; this port did not, and
-that comparison is how the bug was found. The NNUE arenas were a second instance:
-they called `aligned_alloc` directly, so a 7.2 MiB accumulator block sat at 4 KiB
-alignment while every other hot block was on a boundary. They also carried a size
-threshold deciding whether a block was "big enough to deserve" alignment, which
-silently stopped applying when a net change shrank the accumulator stack below it —
-an arena walked by every make/unmake, dropped to 64-byte alignment by a constant
-nobody re-checked. The seam has no such cliff.
+**Everything hot but the NNUE weights goes through this seam — check
+`/proc/PID/maps` when adding an allocation.** An arena that calls `aligned_alloc`
+itself sits at malloc's alignment — a 7.2 MiB accumulator block was observed at
+4 KiB alignment while every other hot block was on a 2 MiB boundary — and a size
+threshold deciding whether a block is "big enough to deserve" alignment silently
+stops applying when a net change shrinks the block below it. The seam has no such
+cliff. The NNUE weight storage is the exception and has both: `aligned_uninit` in
+[`src/engine/eval/nnue/nnue_weight_storage.c`](../src/engine/eval/nnue/nnue_weight_storage.c)
+calls `aligned_alloc` directly and raises the alignment to 2 MiB only for a block of
+at least 1 MiB, although `memory.h` names the weight storage among the arenas routed
+through `page_alloc`.
 
 ### Threads and the pool
 
@@ -127,7 +130,8 @@ caller in a loop, so a spurious wakeup is harmless and a missed wakeup is not:
 signal and broadcast must be reached on every path that changes a predicate.
 
 `thread.c` parks a thread in an idle loop from the moment it is spawned and runs one
-job at a time. `searching` is the single predicate. The invariant callers depend on:
+job at a time. `searching` and `exit` are the two predicates its wait tests. The
+invariant callers depend on:
 **`thread_spawn` returns only after the thread has reached the parked state**, so a
 job submitted immediately afterwards cannot be lost. `worker` is deliberately opaque
 here — the pool's builder attaches the search payload and this module never
@@ -151,19 +155,19 @@ search zone.
 
 `stop` and `increase_depth` are **sequentially consistent**, and that is deliberate.
 Upstream's are plain `std::atomic_bool` assignments and reads (`thread.h:157`); only
-two sites in the whole engine opt out, the in-tree abort checks at `search.cpp:800`
-and `search.cpp:1457`, which spell `memory_order_relaxed` explicitly. Making every
+two sites in the whole engine opt out, the in-tree abort checks at `search.cpp:837`
+and `search.cpp:1509`, which spell `memory_order_relaxed` explicitly. Making every
 access relaxed is not a free optimisation — `stop` is raised by one thread and must be
 seen by every other worker's depth loop, and under relaxed ordering the compiler may
 hoist the load out of that loop entirely. The pool's own `stop`/`increase_depth`
 accessors are seq_cst; the engine reads the flags through the raw `atomic_bool *`
 the pool hands it, relaxed, at the abort checks and at the ID loop's ponder and
 increase-depth reads. The per-worker counters go the other way:
-upstream wraps them in `RelaxedAtomic` (`misc.h:337`), so `AtomicU64` is relaxed.
+upstream wraps them in `RelaxedAtomic` (`misc.h:342`), so `AtomicU64` is relaxed.
 
-Driving the pool also fixes the shell's `stop` gap: nothing reads stdin while
-`go_line` is inside `search_go`, so `go infinite` does not return. See
-[shell.md](shell.md).
+Driving the pool is also what gives the shell its `stop`: `go_line` hands the search
+to worker 0's thread through `search_go_start` and returns, so the UCI loop keeps
+reading stdin and a `go infinite` ends on `stop`. See [shell.md](shell.md).
 
 ### NUMA
 
@@ -201,18 +205,19 @@ happened.
 **A string that parses only in PART is refused on the same ground**, and that is a
 deliberate divergence from the golden. Upstream's `indices_from_shortened_string`
 never fails: a component it cannot read contributes nothing and the walk continues, so
-`NumaPolicy 0,1 2,3` — a policy with one space in it — was applied as `{0,1,3}` with
-nothing said, and `0-1,7-3` is read as node `{0,1}`. A topology silently different
-from the one asked for is worse than a refusal that says so, and no gate, node count,
-bench position or search result depends on which of the two an engine picks. The tail
-after a number's digits must now be whitespace in FULL rather than only its first
-byte, which is what makes the space split visible at all. The three `/sys` readers
+`NumaPolicy 0,1 2,3` — a policy with one space in it — is applied upstream as
+`{0,1,3}` with nothing said, and `0-1,7-3` is read as node `{0,1}`. A topology
+silently different from the one asked for is worse than a refusal that says so, and
+no gate, node count, bench position or search result depends on which of the two an
+engine picks. Here the tail after a number's digits must be whitespace in FULL, which
+is what makes the space split visible at all. The three `/sys` readers
 keep the lenient reading, spelled at their call sites: a kernel file this reader
 cannot follow is not a reason to stop reading the ones it can.
 
 **The partition is L3-aware first.** Upstream's default policy is
-`BundledL3Policy{32}` (`engine.cpp:57`), and `from_system` tries the L3-aware config
-before falling back to the raw `/sys/devices/system/node` read (`numa.h:593`). This is
+`BundledL3Policy{32}` (`engine.cpp:56`), and `from_system` tries the L3-aware config
+before falling back to the raw `/sys/devices/system/node` read (`numa.h:564-578`);
+`numa_config_from_system` does the same here. This is
 not a refinement: on a chiplet CPU one system NUMA node spans several L3 domains, so
 the raw partition reports **one** node where upstream reports one per bundle — a
 different thread distribution, a different number of shared-history banks, and a
@@ -223,15 +228,17 @@ per surviving domain. `auto`, `system` and `hardware` all resolve to it; only th
 partition the L3 pass itself reads uses `SystemNumaPolicy`.
 
 **What this tree refuses on upstream's own ground** is a string naming no node at
-all (`numa.h:688`) and any CPU claimed twice — `numa_config_add_cpu_to_node` opens
-with the same `is_cpu_assigned` test `add_cpu_to_node` does (`numa.h:1002`),
+all (`numa.h:662`) and any CPU claimed twice — `numa_config_add_cpu_to_node` opens
+with the same `is_cpu_assigned` test `add_cpu_to_node` does (`numa.h:976-978`),
 rejecting a re-add even into the node that already holds the CPU. Matching those
 matters: a policy the two engines read differently is a topology they run
 differently. The partial-parse refusal above is the one place they diverge, and
-`indices_from_shortened_string` (`numa.h:1041`) is upstream's forgiving half.
+`indices_from_shortened_string` (`numa.h:1015`) is upstream's forgiving half.
 
 `numa_execute_on_node` runs its callback on a **throwaway thread** and joins it, as
-upstream's `execute_on_numa_node` does (`numa.h:960`). The binding is the point of the
+upstream's `execute_on_numa_node` does (`numa.h:934`); when the thread cannot be
+created it runs the callback unbound on the caller, where upstream exits
+(`numa.h:940-944`). The binding is the point of the
 call and must not survive it — binding the caller instead confines whoever asked (the
 UCI thread, during a pool rebuild) to one node for the rest of the process, and every
 later allocation it makes first-touches that node. The same reasoning is why the
@@ -249,8 +256,8 @@ process; it may be called again for a new path and releases the previous set.
 
 **Until it is called with a non-empty path, every probe reports `available == 0` and
 the max cardinality is 0.** That is the normal state of an engine with no tablebases
-installed and the state `bench` runs in, and it is why wiring the prober left
-`./build.sh signature` unchanged: with no path set, the root ranking in
+installed and the state `bench` runs in, and it is why `./build.sh signature` is
+blind to the prober: with no path set, the root ranking in
 [`../src/engine/search/root_move_build.c`](../src/engine/search/root_move_build.c)
 does not run, every `tb_rank` and `tb_score` stays 0, and the root list is the move
 list in generator order.
@@ -294,7 +301,8 @@ values and binds `TbMaxCardinality` / `TbProbeFen` / `TbProbeWdlPos` and the thr
 
 `registry.c` **deviates from upstream on a corrupt file**: upstream
 (`syzygy/tbprobe.cpp:283`) prints `Corrupt tablebase file` and `exit()`s, while
-fcfish prints the same diagnostic and reports the file unavailable, so one bad
+fcfish prints the same diagnostic to stderr, prefixed `info string`, and reports the
+file unavailable, so one bad
 file does not take a GUI's engine down mid-game. Keep the diagnostic — without it
 a corrupt table is indistinguishable from an absent one.
 
@@ -334,7 +342,11 @@ anything.
 `CLOCK_MONOTONIC` counts from an unspecified origin and never goes backwards. The
 header states the contract this creates for callers: **only differences are
 meaningful.** The origin is not the epoch and does not survive a reboot, so `now_ms`
-must never be used to timestamp anything, print a time of day, or seed anything.
+must never be used to timestamp anything or print a time of day. It seeds exactly
+one thing, by design: the `Skill Level` PRNG, which `skill_rand64` in
+[`search_id.c`](../src/engine/search/search_id.c) seeds from the clock on first use
+as upstream's `static PRNG rng(now())` does (`search.cpp:2121`), because the handicap
+is meant to vary between games.
 
 The engine reads no other clock. That single source is what makes the determinism
 argument in [engine-search.md](engine-search.md) tractable: there is exactly
@@ -358,6 +370,12 @@ That is POSIX.1-2008, the level at which `clock_gettime`, `CLOCK_MONOTONIC`, and
 `#include` in one `.c` file is exactly the kind of per-file drift that produces one
 translation unit compiled against a different set of declarations than its
 neighbours.
+
+`_GNU_SOURCE` is that drift, in four files: `memory.c`, `numa.c`, `thread.c` and the
+engine's `evaluate.c` each `#define` it before their first include, because
+`madvise`, `MADV_HUGEPAGE`, `MAP_ANONYMOUS`, `cpu_set_t` and `sched_setaffinity` sit
+behind glibc guards that `_POSIX_C_SOURCE` does not open. Those four translation units
+see more of libc than their neighbours.
 
 **This is the portability boundary of the whole repo.** fcfish builds on POSIX
 hosts. A Windows build would need a `now_ms` backed by `QueryPerformanceCounter`, a

@@ -23,11 +23,11 @@ have been:
 
 > **A swap between two same-typed quantities does not fault. It answers wrong.**
 
-That is this port's characteristic failure. The engine keeps running, the
-evaluation or the tablebase verdict is a plausible number, and every value gate in
-this tree compares output *this binary produced* — so on a mispairing they agree
-unanimously and are wrong together. The only gate that notices is the bench
-signature, and it says *that* something moved, never *where*.
+That is this port's characteristic failure. The engine keeps running, and the
+evaluation or the tablebase verdict is a plausible number. A gate that compares
+against output *this binary produced* agrees with the mispairing and is wrong with
+it; the gates anchored to upstream — the bench signature and `upstream-nodes` —
+say *that* something moved, never *where*.
 
 A type removes the shape rather than the instance. That is the whole case.
 
@@ -46,11 +46,11 @@ The enum tier is the port's workhorse: `Square`, `Piece`, `PieceType`, `Color`,
 `Direction`, `MoveType`, `CastlingRights`, `NodeType`, `ScoreKind`, `Bound`,
 `TbFile` and `TbStm` are all of this shape. Two facts about it are load-bearing:
 
-- **It is a diagnostic, not a language rule.** A warning is what rejects a
-  confusion, and the release build is not `-Werror`, so until they were promoted
-  the whole enum layer was an advisory nobody was required to read. `build.sh` now
-  promotes them, probing each spelling because an unrecognised `-Werror=` is a hard
-  error rather than a no-op.
+- **It is a diagnostic, not a language rule.** A warning is what flags a
+  confusion, and the release build is not `-Werror`, so without its promotions the
+  whole enum layer is an advisory nobody is required to read. `build.sh` promotes
+  them, probing each spelling because an unrecognised `-Werror=` is a hard error
+  rather than a no-op.
 - **Coverage differs by compiler, and only one half is portable.** Enum-to-enum is
   caught by both — clang spells it `-Wimplicit-enum-enum-cast`, gcc spells it
   `-Wenum-conversion` — so that half is enforced on every lane. Int-to-enum
@@ -62,8 +62,8 @@ The enum tier is the port's workhorse: `Square`, `Piece`, `PieceType`, `Color`,
 
 The struct tier is used where the enum tier cannot reach — see
 [the correction counters](#hashes-four-key-spaces-and-the-counters-they-select).
-It costs nothing in layout, and where it is used the layout is pinned by
-`static_assert` rather than assumed.
+It costs nothing in layout, and where it is stored in a table the layout is pinned
+by `static_assert` rather than assumed.
 
 **The struct tier plus `static const` is what substitutes for a compile-time
 parameter.** Both sibling ports close a whole class of transposition — a value and
@@ -72,7 +72,8 @@ the constant it is combined with, passed adjacently — by making the constant a
 whose values are `static const`, one per consumer, is strictly stronger than a
 named integer: the optimiser still folds the constant, and the type makes both
 directions of the swap a hard error. `HistLimit` is the worked example (in mcfish,
-where its values are `constexpr`, it compiles to a byte-identical `.text`). A bare
+where its values are `constexpr`, it compiles to a byte-identical `.text`: mcfish
+`87763aca`). A bare
 named `int` would not do it — it names the value and leaves both parameters `int`,
 which is a rename dressed as a guarantee. C17 has no `constexpr`, so where the
 number must also be a constant expression — a `static_assert` — it gets one
@@ -109,7 +110,7 @@ graph LR
 ```
 
 **The dashed arrow is the honest part of this diagram.** `Square` and `Direction`
-are distinct types and a confusion between them is now a hard error — that is
+are distinct types and a confusion between them is a hard error — that is
 `sq_add`'s whole reason for re-tagging once instead of at every call site. But
 `file_of` and `rank_of` both return a bare `int`, and `make_square(int f, int r)`
 takes two of them, so `make_square(rank_of(s), file_of(s))` compiles silently and
@@ -123,8 +124,9 @@ cost rule](#the-cost-rule) says a wrapper perturbs. It is recorded in
 an oversight.
 
 `SQ_NONE = 64` stays an in-band sentinel rather than becoming a separate optional
-type, and `types.h` static-asserts it against NNUE's own no-square constant,
-because `DirtyPiece` stores raw `uint8_t` squares and tests them against 64.
+type, and `types.h` static-asserts it equal to 64, the value of NNUE's own
+no-square constant `NNUE_SQ_NONE`, because `DirtyPiece` stores raw `uint8_t`
+squares and tests them against 64.
 
 ### Index spaces: one route per table
 
@@ -144,9 +146,9 @@ graph LR
 `TbFile` is the index space where a wrong answer is worst: a Syzygy verdict is
 reported as fact, not as an estimate. A board file is one of eight and a table
 file one of four, `tb_file_of_board_file` is the only route between the spaces,
-and `TbStm` exists so that `tbtable_get`'s last two arguments are no longer the
-same type — transposed, they used to stay in range through `stm % t->sides` and
-read a real sub-table of the wrong side.
+and `TbStm` exists so that `tbtable_get`'s last two arguments are two types —
+transposed, they would stay in range through `stm % t->sides` and read a real
+sub-table of the wrong side.
 
 The two NNUE feature index spaces are dashed because they are still `uint32_t`.
 They are *concatenated* into one weight array, so the pair block begins exactly
@@ -211,10 +213,10 @@ halfmove clock only at and above a threshold. Below it the two keys are
 and still be wrong.
 
 The four correction counters are the sharper case. They live in one
-`CorrectionBundle`, are selected by four *different* Zobrist keys, and were read
-through a field picked **after** the row lookup — so `corr_bundle(h,
-st->pawn_key, us)->minor` compiled and returned a real counter of the wrong kind.
-Two changes close it, and the second is what makes it a compile error:
+`CorrectionBundle` and are selected by four *different* Zobrist keys, so a field
+picked **after** the row lookup — `corr_row(h, st->pawn_key, us)->minor` — is a
+real counter of the wrong kind. Two changes close it, and the second is what makes
+the bare field a compile error:
 
 - Four accessors, each reading its own key out of the `StateInfo` **and** its own
   field. Neither half is a parameter, so a call site holds nothing to transpose.
@@ -222,10 +224,10 @@ Two changes close it, and the second is what makes it a compile error:
   takes the `Position` and reads that bit too.
 - Each field has its **own struct type**. In Zig or Rust the row lookup could be
   made private and the accessors would be enough; C has no module privacy inside a
-  header, so `corr_row` stays visible and only incompatible field types stop the
-  old shape. `CorrPawnStat` and its three siblings are one-member structs, and six
+  header, so `corr_row` stays visible and only incompatible field types stop that
+  shape. `CorrPawnStat` and its three siblings are one-member structs, and six
   `static_assert`s pin `sizeof`, `alignof` and all four offsets because
-  `history_clear` zeroes the whole array through a single `int16_t *`.
+  `history_clear` fills the whole array through a single `int16_t *`.
 
 ### Node kinds and the score boundary
 
@@ -251,10 +253,12 @@ specialisation does.
 
 The score stays `int32_t` throughout the search. What is typed is the **boundary**:
 `score_classify` turns a raw value into a `ScoreClass` whose `ScoreKind` is a
-three-variant enum, so the UCI reporter switches exhaustively on *mate /
-tablebase / ordinary* rather than on magic magnitudes with an `else`. A decisive
-score is a fact rather than an estimate, and three variants make that visible
-where it is reported.
+three-variant enum, so the UCI reporter, `score_text` in
+[`search_emit.c`](../src/engine/search/search_emit.c), switches on *mate /
+tablebase / ordinary* rather than on magic magnitudes. A decisive score is a fact
+rather than an estimate, and three variants make that visible where it is
+reported. The switch is not exhaustive: the ordinary kind takes its `default`
+arm, so `-Wswitch` would not flag a fourth variant.
 
 The dashed `cut_node` arrow is the honest part again: it is still a bare `bool`
 passed positionally. That is a *provenance* problem rather than an illegal-state
@@ -278,19 +282,20 @@ graph LR
 beside them. All of them are `TimePoint` and nothing in the type system relates
 them.
 
-`movetime` is the crossing that was NOT right, and it is what this section costs
-when it is only a diagram. `timeman` scales `time` and `inc` by npmsec because the
-mode demands it; `movetime` was the one budget nothing scaled, so a millisecond
-count was compared against a node count and `go movetime 1000` under
-`nodestime 600` stopped at 1416 nodes of a 600000-node budget. It is converted
-where it enters the time state now, beside the other two. Upstream carries the
-defect; nothing in either type system could have objected, which is the point the
+`movetime` is the crossing nothing in the types guards, and it is what this section
+costs when it is only a diagram. `timeman` scales `time` and `inc` by npmsec
+because the mode demands it, and `search_tm_init` in
+[`search_setup.c`](../src/engine/search/search_setup.c) scales `movetime` beside
+them, as upstream does at `timeman.cpp:60`. Drop that line and a millisecond count
+is compared against a node count: `go movetime 1000` under `nodestime 600` stops
+after a few milliseconds' worth of nodes instead of spending the 600000 that budget
+names. Nothing in either type system would object, which is the point the
 paragraph below makes in the abstract and this makes concretely.
 
 One more value lives in that same undifferentiated domain: `TIMEMAN_NO_BOUND`, the
 budget a zero side-to-move clock produces. `use_time_management` is true when
 *either* clock is set, so `go wtime 0 btime N` runs a managed search with no clock
-of its own, reads both bounds, and — before they were given a value — answered
+of its own and reads both bounds, which without a value of their own would answer
 with the previous `go`'s deadline. The sentinel is a `TimePoint` like every real
 budget, so nothing in the type system tells a caller which one it holds; it is
 `INT64_MAX / 2` so that a comparison may add to it without signed overflow. The
@@ -339,9 +344,9 @@ a struct wrapper would turn every one of those expressions into a function call,
 in the code that is read most directly against upstream's own arithmetic. The
 enum tier cannot help either: an enum promotes to `int` in exactly the arithmetic
 the type would exist to police. A sibling port that *does* have operator
-overloading measured its score newtype at **+0.158%** at its lower tier anyway,
-with no attributable symbol — register pressure in the node body. Refuted twice
-over.
+overloading measured its score newtype at **+0.158%** retired instructions at its
+lower tier, sse41, anyway (rfish `2b607e7`), with no attributable symbol — register
+pressure in the node body. Refuted twice over.
 
 **A Zobrist key.** The same shape and worse: a key is XORed on every `do_move`,
 several are live at once in that function, and `StateInfo` is copied per move.
@@ -362,7 +367,7 @@ express that, so the honest answer is to leave these scalars and say why.
 
 ## The cost rule
 
-Measured across a sibling port's twenty-five type-shaped changes at two ISA tiers,
+Measured across a sibling port's type-shaped changes (rfish's) at two ISA tiers,
 and it contradicts the usual claim that a newtype is free:
 
 > A newtype over a scalar is free while the value is **carried** — produced,
@@ -394,16 +399,17 @@ rather than a result ([idiomatic-c.md](idiomatic-c.md)).
 
 ## What a compile error stops
 
-Each has been made to fail on purpose, and the errors counted — and since
-`./build.sh type-check`, each is a file that the build's own flags are watched
-rejecting, rather than a thing done once by hand.
+Each has been made to fail on purpose, and the errors counted. Seven of them are
+files under `tools/type_cases/` that `./build.sh type-check` watches the build's
+own flags reject; the correction counter, the non-PV root and the renumbered
+`Square` have no case there.
 
 **The claims do not rest on the types alone**, which is the reason the gate exists.
 They rest on the `-Werror=` promotions `detect_enum_flags` probes for, because both
 compilers diagnose a domain confusion as a *warning* by default. Compiled without
-them, five of the seven refusals below **compile silently** — the enum crossing,
-the Syzygy transposition, the root ranking's two flags, the `warn_unused_result`
-discard and the narrowing integer. If a
+them, five of the seven cases **compile** — a warning, and a binary — the enum
+crossing, the Syzygy transposition, the root ranking's two flags, the
+`warn_unused_result` discard and the narrowing integer. If a
 probe ever stops matching, the tree still builds clean and this page quietly becomes
 false; that is the failure the gate is pointed at, one level up from the flag list
 itself.
@@ -415,33 +421,39 @@ Every claim is two-sided. A refusal on its own cannot tell "the type refused thi
 from "the header stopped compiling", so each carries a legal form beside it that
 fails the gate if the surface merely broke. On gcc the narrowing-integer row
 **narrows** rather than failing, because gcc has no int-to-enum diagnostic — the same
-asymmetry the flag list records.
+asymmetry the flag list records. A gcc run (`CC=gcc ./build.sh type-check`) is also
+red on `nodiscard.refuse.c`: gcc emits `-Wunused-result` only past the syntax pass
+that `-fsyntax-only` stops at, and no CI lane runs the gate under gcc.
 
 - One domain enum reaching another's parameter — a `Direction` where a `Square`
   belongs, and the reverse.
 - A raw narrowing integer entering a domain type without a visible cast: a board
   file assigned straight to a `TbFile`.
 - The Syzygy side-to-move and the table file, transposed at the DTZ read.
-- A correction counter read through a field the row's key did not select.
-- The root ranking's two flags, transposed. `rank_root_moves_dtz` took `bool
-  rule50, bool rank_dtz` adjacent and `tb_rank_moves` carried the second across
-  the seam where three call sites passed a bare `true` or `false`. Both inversions
-  are silent AND meaningful: `Rule50` changes the verdict a table gives — its
-  omission from the WDL path was a live defect — and `RankDtz` changes whether DTZ
-  ranking happens at all.
+- A correction field taken where a `SharedStat *` is wanted:
+  `&corr_row(h, st->pawn_key, us)->minor` is an incompatible-pointer error on the
+  pinned clang and gcc. Spelling the member, `->minor.v`, still compiles, so this
+  stops the bare field and not the mispairing; the four accessors are what keep
+  the pairing out of call sites.
+- The root ranking's two flags, transposed. `rank_root_moves_dtz` takes `Rule50`
+  and `RankDtz` adjacent, and `tb_rank_moves` carries the second across the seam
+  to three call sites. Both inversions would be silent AND meaningful: `Rule50`
+  changes the verdict a table gives, and `RankDtz` changes whether DTZ ranking
+  happens at all.
 - A history bonus and the table's gravity clamp, transposed. Upstream cannot
   express that swap because its limit is a template parameter, one per
   `StatsEntry` instantiation; C has no compile-time parameter, but `HistLimit` —
   a one-member struct whose seven values are `static const`, one per table — makes
-  both directions a hard error, and so does passing the bare literal the call
-  sites used to carry.
+  both directions a hard error, and so does passing a bare integer literal.
+- A discarded `warn_unused_result` return — `pos_set`'s, whose `false` leaves the
+  position unspecified — under `-Werror=unused-result`.
 - A `Bitboard` where a `Key` belongs is *not* on this list, and that is the point
   of the next section.
-- A non-exhaustive switch over `ScoreKind`, under `-Wswitch`.
 - A non-PV root, which has no variant to name it.
-- A widened domain type: `types.h` closes with `static_assert`s tying each width
-  to the *relationship* that implies it — `SQ_NONE == 64` against NNUE's own
-  sentinel — so the assertion cannot go stale.
+- A renumbered `Square`: `types.h` static-asserts `SQ_NONE == 64`, the value
+  NNUE's `NNUE_SQ_NONE` holds. The assertion names the literal rather than that
+  constant, so renumbering `NNUE_SQ_NONE` alone still compiles, and no assertion
+  pins an enum's width.
 
 ## What a compile error does NOT stop
 
@@ -460,7 +472,7 @@ two arguments are *the same kind of thing*:
 |---|---|---|
 | the four correction accessors | **closed** | not by a type — by moving both halves *into* the accessor, so no call site carries one to transpose |
 | history bonus / gravity clamp | **closed** | `HistLimit`, a one-member struct that converts to nothing, so both directions are a hard error under any flags |
-| root ranking's `rule50` / `rank_dtz` | **closed** | two packed enums. They were adjacent bools that happened to sit together; being two different *flags*, they had a type each waiting to be written |
+| root ranking's `rule50` / `rank_dtz` | **closed** | two packed enums. They are adjacent, but being two different *flags*, each has a type of its own |
 | `make_move(from, to)` | open | two `Square`s, and they are genuinely two squares. No type distinguishes them; only a name does |
 | `make_square(f, r)` | open | two `int`s, and both are untyped by the deliberate choice below |
 | the aspiration window's bounds | open | two `Value`s, and `Value` is an alias rather than a type |
@@ -476,14 +488,16 @@ lives in, never *which entry*. The Syzygy prober is the sharpest case: an index
 computed one off there still returns a confident wrong verdict.
 
 **File and rank.** Both are bare `int`, so `make_square(rank_of(s), file_of(s))`
-compiles and `relative_rank(c, s)` takes an untyped pair. This is the largest
+compiles, and `relative_rank(c, s)` returns one more untyped rank. This is the largest
 untyped surface in the tree, it is deliberate — diff fidelity against upstream's
 spellings plus the cost rule — and the first map's dashed arrow is therefore the
 normal case rather than an exception.
 
 **Every `typedef` over an integer that is not an enum.** `Key`, `Value`,
 `Bitboard`, `Move` and `TimePoint` are aliases, not types. A `Key` where a
-`Bitboard` belongs compiles silently, and so does a `Value` where a `Move` does.
+`Bitboard` belongs compiles silently, and so does a `Move` where a `Value` does; a
+`Value` where a `Move` belongs is refused only because it narrows, under
+`-Werror=implicit-int-conversion`.
 `type-check` pins that hole from the other side: `typedef-gap.accept.c` is a `Key`
 passed as a `Bitboard`, and it is required to **compile**. If it ever stops, this
 section has gone stale — which is a finding about the page, not a win.

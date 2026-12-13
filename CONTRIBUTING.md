@@ -32,15 +32,17 @@ its sibling. Run it unpiped, or redirect and test `$?`.
 **Two changes need a gate `parity` does not run:**
 
 - **ISA-gated code** — `./build.sh arch-determinism`. The tiers run different
-  algorithms now (slider attacks switch at avx2, move sorting at avx512, threat
-  writing at ICL), so that step is what compares the vector path against the scalar
-  path *on the same tree*. `signature` tests one tier and would pass over a wrong
-  attack set at another.
+  algorithms (slider attacks switch at avx2, move sorting at avx512), so that step
+  is what compares the vector path against the scalar path *on the same tree*.
+  `signature` tests one tier and would pass over a wrong attack set at another.
+  The ICL threat writer in `src/engine/board/threats.c` is not among them: it sits
+  behind `FCFISH_DIRTY_THREAT_VECTOR`, which nothing defines, so no tier compiles
+  it and no gate runs it.
 - **Anything touching `platform/thread*.c`** — `./build.sh tsan`, and
   `./build.sh tsan-search` for the search itself. A race does not have to fire to
   be there.
 
-All twenty-three, in the order `parity` runs them. The first seven are static — they
+All twenty-three, in the order `parity` runs them. The first eleven are static — they
 read the tree rather than run the engine, so they fail in seconds:
 
 | Gate | Asserts |
@@ -90,6 +92,11 @@ forever with the bug baked into the expectation. Before running either, establis
 that the behaviour change is *intended*, and say in the commit body what moved and
 why.
 
+`golden-update` drives fcfish, so it refuses with exit 2 unless
+`FCFISH_GOLDEN_UPDATE_FROM_FCFISH=1` is set, and names the regenerator to use
+instead: `./build.sh golden-audit --write` writes the UCI goldens from the pristine
+upstream oracle.
+
 `tools/perft.table` is deliberately **not** a `.golden` and no step regenerates
 it. Those node counts are facts about chess, identical for every correct engine,
 so a mismatch is always a bug in fcfish.
@@ -106,7 +113,7 @@ Comments are **imperative mood** and state the invariant the code cannot show �
 see [docs/writing.md](docs/writing.md). Where **upstream** carries a comment
 about integer semantics or cites a file and line, carry it across. Upstream is the
 only tree that word means: `../zfish` is a sibling port, not a source this one
-translates from (AGENTS.md, "The sibling").
+translates from (AGENTS.md, "The siblings").
 
 For git blame, ignore the formatting-only revisions:
 

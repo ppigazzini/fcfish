@@ -26,7 +26,7 @@ search actually exiting. Those hold whatever the clock did, and they need no ref
 — which is why they are the right shape here rather than an fcfish-authored
 expectation of upstream's output.
 
-Three of the ten are a different claim: the engine still **answers at all**. An
+Three of the fifteen are a different claim: the engine still **answers at all**. An
 `export_net` arriving during a live search, a `go movetime 0` — unbounded here,
 because zero means absent everywhere below the parse — and a critical error raised
 while workers sit inside a tablebase probe. None of them changes an answer; each stops
@@ -44,8 +44,8 @@ stream, which is the entanglement the split exists to remove.
 - [`uci.c`](../src/shell/uci.c) — **the command dispatch** ([`uci.h`](../src/shell/uci.h)).
   Reads a line, routes it to an `engine_*` call. Holds no engine state and no stream.
 - [`uci_output.c`](../src/shell/uci_output.c) — **the stdio funnel and the debug-log
-  tee** ([`uci_output.h`](../src/shell/uci_output.h)). The only module in the tree
-  that writes to a stream.
+  tee** ([`uci_output.h`](../src/shell/uci_output.h)). Every stdout line but one goes
+  through it; *The output sink* below names the one, and the stderr writers.
 
 **The session, behind the [`engine.h`](../src/shell/engine.h) facade:**
 
@@ -98,7 +98,7 @@ fallback and then frees it through `page_free` once `engine_init` rewires
 `ArenaFree`, corrupting the free. `engine_init` calls it itself, right after the
 arena source goes in.
 
-It is the only file permitted to include across every zone, and nothing includes it.
+Nothing includes it.
 The ordering constraint — and its silent failure mode — is spelled out in
 [architecture.md](architecture.md); the short version is that a `Position`
 built before `attacks_init` reads zeroed attack tables and generates no piece
@@ -135,16 +135,17 @@ last tried to load, and the directory the binary was launched from, derived from
 concatenation inserts none.
 
 `engine_nnue_report()` prints `eval_nnue_status()` through `info string` before every
-`go`, `perft` and `eval`, **followed by one `Network replica N:` line per replica**,
-which upstream emits right after the same summary. The count and the shape are
+`go`, `perft` and `eval`, and `engine_nnue_verify()` follows it with **one
+`Network replica N:` line per replica**, which upstream emits right after the same
+summary. The count and the shape are
 upstream's; the STATUS deliberately is not. Upstream maps the net system-wide and
 answers `Shared memory.`, while fcfish holds one network in ordinary process memory
 and answers `Local memory.` — one of upstream's own four strings, and the true one
 here until the network registers itself for NUMA replication
 ([multithreading.md](multithreading.md)). Matching the byte would assert
-something false about the allocation. `engine_nnue_verify()` **terminates** the
-process
-right after when no usable net is loaded — upstream's five error lines verbatim, from
+something false about the allocation. When no usable net is loaded,
+`engine_nnue_verify()` **terminates** the process instead — upstream's five error
+lines verbatim, from
 the same three sites (nnue/network.cpp:165-187). Those five lines go through the same
 `info`-prefixing sink as every option-message callback (installed by
 `engine_nnue_set_info`, wired from `engine_set_output`), landing on stdout, not raw
@@ -180,7 +181,7 @@ Three reasons this indirection is worth its cost:
   Deciding that per call site is how an engine ends up with half its handshake on
   the wrong stream.
 
-The sink defaults to `NULL` and `emit_line` checks before calling, so an engine
+The sink defaults to `NULL` and `search.c`'s `facade_print_line` checks before calling, so an engine
 zone used without a shell is silent rather than crashing. Note the flip side: a
 harness that forgets to install a sink sees a search that runs and prints nothing,
 which reads as a hang rather than as a wiring mistake.
@@ -188,12 +189,16 @@ which reads as a hang rather than as a wiring mistake.
 `fflush` after every line is not optional. stdout to a pipe is block-buffered, and a
 GUI waiting on `uciok` or `bestmove` would wait for a full buffer.
 
-[`uci_output.c`](../src/shell/uci_output.c) is the only module in the tree that
-writes to a stream. `uci_output_emit_line` (the search/status sink) and
-`uci_output_emit_info` (the option-message sink) both funnel through
-`uci_output_write`, which is also where the `Debug Log File` tee lives — so there is
-one point at which every outgoing byte can be copied to the session log. `uci.c`
-installs those two sinks on the session with `engine_set_output`.
+[`uci_output.c`](../src/shell/uci_output.c) is the stdout funnel.
+`uci_output_emit_line` (the search/status sink) writes through `uci_output_write` and
+`uci_output_emit_info` (the option-message sink) through `uci_output_printf`; both
+reach `log_bytes`, the `Debug Log File` tee, so every byte that takes the funnel is
+copied to the session log. One stdout line does not take it: `syzygy_option.c`
+prints its `Found N WDL and N DTZ tablebase files` report with a bare `printf`, so
+the log never sees it where upstream's `sync_cout` logs it. The stderr writers —
+the `bench` and `speedtest` reports and the fatal allocation messages — write
+directly, and upstream's log ties only `cin` and `cout` (misc.cpp, `Tie`). `uci.c`
+installs the two sinks on the session with `engine_set_output`.
 
 ## The command loop
 
@@ -204,7 +209,7 @@ installs those two sinks on the session with `engine_set_output`.
   `./build/fcfish "go depth 5"` both work, which is what
   [`../build.sh`](../build.sh) relies on for the `bench` and `signature` steps.
 - **Interactive mode.** `getline` reads a whole line however long, until `quit` or
-  EOF — upstream's unbounded `std::getline` (uci.cpp:104), so a `position ... moves`
+  EOF — upstream's unbounded `std::getline` (uci.cpp:101), so a `position ... moves`
   line past any fixed bound is not split across reads and run as fragments.
 
 `execute` skips leading whitespace, splits the first word off as the command, and
@@ -219,25 +224,24 @@ is why `strtok` is usable at all.
 | `isready` | Print `readyok`. |
 | `ucinewgame` | Clear the transposition table, the history block and the tablebase mapping. It does **not** touch the position: upstream's `Engine::search_clear` clears search state only, so a GUI that sends `ucinewgame` between `position` and `go` keeps the board it set. |
 | `position` | `startpos` or `fen <fields>`, then any remaining tokens as moves. Anything else — including a bare `position` — returns without touching the board. |
-| `go` | Emit the processor/thread `info string` lines and the net-status line, parse limits, hand the search to worker 0's thread, and return; the search emits its own `info` and `bestmove` lines through the sink. A perft is chosen after the whole line is parsed and on the VALUE of `perft`, so `go perft 0` is an ordinary search. |
+| `go` | Emit the processor/thread `info string` lines, parse limits, emit the net-status line, hand the search to worker 0's thread, and return; the search emits its own `info` and `bestmove` lines through the sink. A perft is chosen after the whole line is parsed and on the VALUE of `perft`, so `go perft 0` is an ordinary search. |
 | `setoption` | `setoption name <NAME> [value <VALUE>]`; see the table below. |
 | `stop` | Raise the stop flag and return; the search thread ends and emits its `bestmove`. |
 | `quit` | End the search (stop it if unbounded, else wait it out), leave the loop; `uci_loop` frees the table. |
 | `flip` | Mirror the position color-flipped, via `engine_flip`. |
 | `d` | Print the ASCII board, the FEN, and the Zobrist key via `pos_pretty`, then the `Tablebases WDL:`/`DTZ:` lines when the position is small enough and has no castling rights. The key printed is the **rule50-adjusted** one (`pos_adjust_key50_of`), which is what upstream's `Position::key()` returns; below a halfmove clock of 14 the adjustment is the identity, which is why every bench position and every golden case saw the raw key agree. See [tablebases.md](tablebases.md). |
 | `bench` | `bench <tt> <threads> <limit> <fen file> <limit type>`, each field defaulting when the line runs dry. The limit type is upstream's own set — `depth`, `nodes`, `movetime`, `perft`, `eval` — and becomes the command run per position, so `perft` and `eval` are not searches at all. |
-| `speedtest [threads] [ttSize] [seconds]` | Replay five real games — 258 positions, [`../src/shell/speedtest_positions.c`](../src/shell/speedtest_positions.c) — at a per-ply movetime scaled so the whole run lasts the requested time (default: the host's core count, 128 MiB per thread, 150 s), then report throughput. Not `bench`: that one fixes a **depth** and its node total is the anchor; this one fixes a **time** and reports nodes per second, which no golden can pin. The REPORT goes to **stderr**, and the search is silenced for the duration; the clamp notices and the option messages go to stdout, as upstream leaves them. Gated for shape by `./build.sh speedtest-check`. **Each of the three arguments is clamped to the range the thing it feeds accepts, and the clamp is reported**: `desiredTimeS * 1000` and `TT_SIZE_PER_THREAD * threads` are both `int` multiplications on a number a user typed, and both overflowed — the first making the scale factor negative so every `go movetime` got a negative argument, the second emitting `setoption name Hash value -84901888`, which the option table refused while the run measured whatever `Hash` was already set. The `User invocation` echo still shows what was typed; `Filled invocation` shows what ran. |
+| `speedtest [threads] [ttSize] [seconds]` | Replay five real games — every position in [`../src/shell/speedtest_positions.c`](../src/shell/speedtest_positions.c) — at a per-ply movetime scaled so the whole run lasts the requested time (default: the host's core count, 128 MiB per thread, 150 s), then report throughput. Not `bench`: that one fixes a **depth** and its node total is the anchor; this one fixes a **time** and reports nodes per second, which no golden can pin. The REPORT goes to **stderr**, and the search is silenced for the duration; the clamp notices and the option messages go to stdout, as upstream leaves them. Gated for shape by `./build.sh speedtest-check`. **Each of the three arguments is clamped to the range the thing it feeds accepts, and the clamp is reported**: `desiredTimeS * 1000` and `TT_SIZE_PER_THREAD * threads` are both `int` multiplications on a number a user typed, and both overflow unclamped — the first making the scale factor negative so every `go movetime` gets a negative argument, the second emitting `setoption name Hash value -84901888`, which the option table refuses while the run measures whatever `Hash` was already set. The `User invocation` echo still shows what was typed; `Filled invocation` shows what ran. |
 | `eval` | Print the evaluation trace via `evaluate_trace`. |
-| `compiler` | Print the clang or gcc version and `__STDC_VERSION__` the binary was built with. |
+| `compiler` | Print upstream's `compiler_info` block in upstream's layout — `Compiled by`, `Compilation architecture`, `Compilation settings` and `Compiler __VERSION__ macro` — with this binary's own values: the clang or gcc version and OS, `FCFISH_ARCH_STRING`, and the ISA flags the compiler defined. |
 | `ponderhit` | Clear the ponder flag, so a `go ponder` search begins enforcing its time limits. |
 | `export_net [file]` | Print `No embedded network to export` and write nothing. Upstream writes out the net embedded in its binary (`5266764b1`), whatever net is loaded; this port embeds none, so it answers as upstream's `NNUE_EMBEDDING_OFF` build does. One token of argument is read, as upstream reads it, and ignored. |
 | `help`, `--help`, `license`, `--license` | Print upstream's blurb, byte for byte — including its blank first and last lines, and its own name. The text is a citation of the project this is a clone of and points at that project's README; the identity line `uci_loop` prints is the one place the port names itself. |
 | a blank line, or one whose first word starts with `#` | Nothing at all — not even the drain. Upstream hangs every arm off `!token.empty() && token[0] != '#'`, so a commented script can be piped at the engine; the shell returns before `engine_end_search`, so a comment between two `go` lines cannot end a search either. |
 | anything else | Print `Unknown command: '<line>'. Type help for more information.`, quoting the **whole line** as typed — indent included — not the first word. |
 
-The `help` that last row names is a command that answers, which it was not until
-`tools/cases/shell.uci` went in: the message advertised a handler that did not exist,
-so typing `help` printed the unknown-command message about itself.
+`tools/cases/shell.uci` pins the last three rows: `help`, `--license`, an unknown
+command, an indented typo, a blank line and a comment line.
 
 `go` runs the search **off the UCI thread**. `go_line` hands the search to worker 0's
 OS thread through `search_go_start` and returns, so the loop keeps reading stdin
@@ -245,15 +249,16 @@ while the search runs. That is what lets the four during-search commands — `st
 `quit`, `isready`, `ponderhit` — be seen and answered mid-search; `stop` raises the
 pool's shared stop flag (the cross-thread protocol described in
 [platform.md](platform.md)) and the search thread ends and emits its
-`bestmove`. So `go infinite` now has an interruption path and terminates on `stop`.
+`bestmove`. So `go infinite` has an interruption path and terminates on `stop`.
 
-Every **other** command drains the running search first (`engine_wait` at the top of
-`execute`, before the dispatch). A command either mutates state the search reads
+Every **other** command ends the running search first (`engine_end_search` in
+`execute`, before the dispatch): a bounded search is waited out, an unbounded one is
+stopped. A command either mutates state the search reads
 (`position`, `setoption`, `ucinewgame`) or prints output that must land after the
-search's lines (`d`, `eval`, the net banner `go` itself prints), so it waits the
-search out rather than racing it — which also keeps a batch of back-to-back `go`
-lines each running to completion, in order. Only the four during-search commands skip
-that drain.
+search's lines (`d`, `eval`, the net banner `go` itself prints), so it never races
+the search — which also keeps a batch of back-to-back bounded `go`
+lines each running to completion, in order. Only the four during-search commands,
+and the blank and `#` lines, skip that drain.
 
 `setoption` goes one step further and STOPS the search, bounded or not, before the
 drain, as upstream's `apply_idle` does: an option a non-conforming
@@ -266,13 +271,14 @@ something that waits it out first -- `ucinewgame` does, which is what
 not blindly wait: an **unbounded** search — `go infinite`, or a `go ponder` still
 pondering — is *stopped*, while a bounded one (`go depth N`, `go movetime T`, …) is
 *waited out* so its output stays complete and deterministic. `search_running_unbounded`
-draws that line. The bench and the tests reach the search through the synchronous
-`search_go`, which is `search_go_start` immediately followed by `search_wait`.
+draws that line. The unit tests reach the search through the synchronous
+`search_go`, which is `search_go_start` immediately followed by `search_wait`; the
+bench calls `search_wait` itself after each `uci_bench_go`.
 
 `ucinewgame` reaches `search_clear`, which is where the history block is cleared —
-upstream clears it in `ThreadPool::clear`, from `ucinewgame` and nowhere else. This
-page recorded the opposite for as long as the live search cleared it per `go`; a
-search that starts from a blank history searches a different tree than upstream's.
+upstream clears it in `ThreadPool::clear`, which `ucinewgame` reaches and a `go`
+never does. A search that starts from a blank history searches a different tree than
+upstream's.
 See [engine-search.md](engine-search.md).
 
 ### position
@@ -286,9 +292,11 @@ The chain is an unbounded `StateList`, and deliberately so: `pos_undo_move` and 
 repetition scan both follow `StateInfo::previous`, so a state allocated on a
 handler's stack would leave the chain pointing into a dead frame the moment the
 handler returned. See [engine-board.md](engine-board.md). Each record is its
-own allocation that never moves once handed out, and the list has no bound —
-upstream's chain is a deque (engine.cpp:210), so a long analysis line of coordinate
-moves does not run into a cap.
+own allocation that never moves once handed out, and the list has no bound, so a
+long analysis line of coordinate moves does not run into a cap. Upstream keeps the
+chain in a ring of `MAX_HIST` (512) states inside `Position` (upstream
+`position.h:219`, `types.h:114`) that wraps rather than stops; the ring is not
+ported, and this list and its `previous` walk stand in its place.
 
 **`cmd_position` reads the line the way upstream reads it: token by token, with one
 branch per shape and no keyword search.** `startpos` sets the start position and then
@@ -334,11 +342,8 @@ the first two as well**: upstream prints them on the `go` line, before it looks 
 an argument and before it chooses between a search and a perft, so the choice
 cannot affect them.
 
-This page previously recorded the opposite — that `go perft` "prints none of this"
-— because fcfish emitted them after the argument loop, which the perft arm returns
-from. That was a divergence documented as a design, and it survived because
-`chess960.golden` and `perft.golden` were photographs of fcfish rather than of
-upstream. `./build.sh golden-audit` is what settled it.
+`./build.sh golden-audit` holds this: it adjudicates `chess960.golden` and
+`perft.golden` against upstream's bytes rather than against what fcfish printed last.
 
 `go_line` takes an `announce` flag for that first call, and **bench passes false**.
 Upstream's bench does not go through its command loop at all — it parses the limits
@@ -349,17 +354,15 @@ Limits parsed — **upstream's whole grammar, with nothing left out**: `searchmo
 `wtime`, `btime`, `winc`, `binc`, `movestogo`, `depth`, `nodes`, `movetime`, `mate`,
 `perft`, `infinite`, `ponder`. How they become a deadline is in
 [engine-search.md](engine-search.md). `searchmoves` consumes the rest of the
-line and is matched first for that reason; each token is lower-cased and resolved
+line, so it is matched before any keyword that reads a value; each token is lower-cased and resolved
 against the position the `go` is about, and anything `move_from_uci` cannot resolve
 is dropped, which is why no legality filter is needed downstream.
 
 **There is no default depth.** Upstream's limit fields are plain integers and every
 test of them is a truthiness check, so an absent limit and a zero limit are the same
 thing and neither bounds the depth loop: a bare `go`, `go nodes 0`, `go depth 0` and
-`go movetime 0` all run until `stop`. fcfish capped these at depth 8 — defensible
-only while `go` ran on the UCI thread, where nothing could interrupt an unbounded
-search, and a divergence from the moment the search moved onto worker 0.
-`search_running_unbounded` covers the no-limit case for exactly that reason, or
+`go movetime 0` all run until `stop`. The search runs on worker 0, so `stop` can
+end one, and `search_running_unbounded` counts the no-limit case as unbounded, or
 `quit` would wait forever on a search that never ends.
 
 **Each argument parses at the width of the field it goes into**, through
@@ -375,8 +378,8 @@ nodes -1` is a budget of `UINT64_MAX`. `go depth 3000000000` is `Invalid argumen
 **`movestogo` and `mate` are bounded where they enter too**, by the same shape as the
 clocks and for the same reason: both are read into an `int` and both reach arithmetic
 with no room for that type's extremes. `2 * limits_mate` is a signed overflow at
-`INT_MAX` and, worse, wraps to `-2` so the stop condition can never hold — `go mate
-2147483647` ran past a mate it already had, to depth 245, where `go mate 1` stops at
+`INT_MAX` and, worse, wraps to `-2` so the stop condition can never hold — without the bound,
+`go mate 2147483647` would run past a mate it already had, where `go mate 1` stops at
 depth 1. `movestogo` needs a clock to reach: timeman widens it to `int64_t`, so
 upstream's `mtg - 1` is safe here and only the product with an increment at the 1e12
 bound overflows. The bounds are each field's own domain — `movestogo` counts moves, so
@@ -386,8 +389,12 @@ reported on an `info string`, never silently taken.
 
 **A clock is bounded where it enters**, after that width check and without moving
 it. The width is the accept/reject boundary a GUI can observe, so it stays what
-upstream's failbit defines; the VALUE is then clamped to `[0, 1e12]` ms — about 31
-years — and a clamp is reported, never silently taken. Without it `go wtime
+upstream's failbit defines; the VALUE is then clamped to 1e12 ms — about 31 years —
+from zero for `wtime`, `btime` and `movetime` and either side of zero for an
+increment, and a clamp is reported, never silently taken. A negative `wtime`, `btime`
+or `movetime` is the one silent case: it becomes 1, as upstream sanitizes it
+(uci.cpp:230-233), because zero for the side to move means no time management.
+Without the bound `go wtime
 4000000000000000000 winc 4000000000000000000 btime 1000` is signed overflow inside
 `timeman`, which is not a defect in that arithmetic: it is asked to hold a number
 the protocol never had a right to send, and the parser is the only place that knows
@@ -439,8 +446,8 @@ What differs is whether anything reads the value.
 | `Debug Log File` | `uci_output_start_logger` | Tees the session to a file, input lines prefixed `>> ` and output `<< `, as upstream's `Tie` streambuf does. Exits when the path cannot be opened. |
 | `NumaPolicy` | the thread pool | **Live.** Chooses the NUMA topology the worker set binds under. See below. |
 | `Threads` | the thread pool | **Live.** Rebuilds the worker set. See below. |
-| `Hash` | `tt_resize` | A failed allocation is handled in two different places on purpose. Via `setoption` it is **recoverable**: `on_hash` reports through the info listener and the session continues on whatever table it had. At startup `engine_init` treats it as **fatal**, as upstream does (`tt.cpp:181`) — `tt_resize` leaves the one-cluster fallback installed, so continuing would mean answering UCI with every probe colliding in a single cluster: a silently much weaker engine rather than a broken one. |
-| `Clear Hash` | `tt_clear` + `search_clear` | The same pair `ucinewgame` runs, which is what upstream's button does. |
+| `Hash` | `tt_resize` | A failed allocation is **fatal** wherever the resize is reached from, as upstream's is (`tt.cpp:193`): `on_hash` and `engine_init` both print `Failed to allocate <N>MB for transposition table.` on stderr and exit 1. `tt_resize` leaves the one-cluster fallback installed, so continuing would mean answering UCI with every probe colliding in a single cluster: a silently much weaker engine rather than a broken one. |
+| `Clear Hash` | `tt_clear` + `search_clear` + `syzygy_option_reinit` | The same three calls `ucinewgame` runs, which is what upstream's button does: both reach `Engine::search_clear`. |
 | `Ponder` | the time manager | Read through the option seam by `search_tm_init`. |
 | `MultiPV` | the search | `search_id_state_init` and `search_emit_pv`. |
 | `Skill Level` | the search | `search_skill_level`; below 20 it enables the handicapped move pick. |
@@ -450,7 +457,7 @@ What differs is whether anything reads the value.
 | `UCI_LimitStrength` / `UCI_Elo` | the search | Together they override `Skill Level` through upstream's Elo→level polynomial. |
 | `UCI_ShowWDL` | the info line | Adds the `wdl` triple. |
 | `SyzygyPath`, `SyzygyProbeDepth`, `Syzygy50MoveRule`, `SyzygyProbeLimit` | the prober and the root ranker | Live. `SyzygyPath` loads the tables; the other three reach the search through `option_source.h`. |
-| `EvalFile` | `eval_nnue_load` | Re-loads the net and reports the outcome. |
+| `EvalFile` | `eval_nnue_load` | Re-loads the net and clears the search state, and prints nothing: the outcome is announced on the next `go`, `perft` or `eval`. |
 
 **`Threads` is live.** The maximum advertised is upstream's
 `max(1024, 4 * hardware_concurrency)` because a narrower one is a different
@@ -461,8 +468,8 @@ NUMA node it will run on — which drops every history table, exactly as upstrea
 under, and re-applies the current thread count so the change takes effect at once.
 Golden: upstream `thread.cpp`, `numa.h`.
 
-Both callbacks report through the same two strings `go` itself prints (see
-*go* above): `worker_pool_numa_config_string()` renders `Available processors:
+`NumaPolicy` reports both strings `go` itself prints (see *go* above), and
+`Threads` the second: `worker_pool_numa_config_string()` renders `Available processors:
 <topology>`, and `worker_pool_thread_binding_string()` renders the conditional
 ` with NUMA node thread binding: <split>` suffix on `Using N thread(s)`
 (`thread_allocation_string` in `engine_options.c`). An invalid `NumaPolicy`
@@ -486,7 +493,7 @@ the state `bench` runs in, which is why the anchor is blind to this block. See
 The search zone never includes a shell header. It reads options through the
 function pointers in
 [`../src/engine/search/option_source.h`](../src/engine/search/option_source.h),
-and `uci_loop` installs the table behind them with `search_set_option_source`.
+and `engine_init` installs the table behind them with `search_set_option_source`.
 
 Without that install the search answers itself from
 `facade_option_int` in [`../src/engine/search/search.c`](../src/engine/search/search.c),
@@ -507,9 +514,9 @@ stop taking effect.
 `on_debug_log_file` and `on_eval_file` (all in `engine_options.c`) are the seams through
 which a subsystem becomes reachable from a `setoption`. Each returns bare text or
 `NULL`; the transport adds the `info string ` prefix, one line per line, as
-upstream's `print_info_string` does. `on_debug_log_file` reaches back into `uci.c`'s
-transport through `uci_output_start_logger`, because the log tees the stream the transport
-owns.
+upstream's `print_info_string` does. `on_debug_log_file` reaches into the transport,
+`uci_output.c`, through `uci_output_start_logger`, because the log tees the stream the
+transport owns.
 
 **A callback whose subsystem is unported must say so.** Advertising a control that
 does nothing, in silence, is the one outcome worse than not advertising it: a GUI
@@ -518,12 +525,12 @@ opposite reason — their subsystems work, so each reports what it did. `SyzygyP
 reports the tables it found, `Threads` the worker set it rebuilt, and `NumaPolicy`
 the topology it bound under, each of which is upstream's own line.
 
-The live `uci.c` advertises and
-handles all four Syzygy options today by delegating to
+`engine_options.c` advertises all four Syzygy options and handles each by
+delegating to
 [`syzygy_option.c`](../src/shell/syzygy_option.c), which holds the values and binds
 the engine's `tb_source.h` and `option_source.h` seams. They are registered in the
 option table [`ucioption.c`](../src/shell/ucioption.c) owns and emitted **before**
-`EvalFile`, which is upstream's order (`Stockfish/src/engine.cpp:125-138`) and what
+`EvalFile`, which is upstream's order (`Stockfish/src/engine.cpp:121-137`) and what
 `tools/handshake.golden` pins.
 
 ## bench and the signature
@@ -533,7 +540,7 @@ Stockfish's bench positions, kept verbatim, at a fixed depth, and returns the no
 total. The transposition table, the history block and the per-game manager scalars
 are cleared **once**, by a single `ucinewgame` before the first position, and then
 CARRY across every position in the run — clearing per position would be a
-different search and a different number. Golden: `Stockfish/src/benchmark.cpp:435`
+different search and a different number. Golden: `Stockfish/src/benchmark.cpp:433`
 (the single `ucinewgame` in `setup_bench`, which opens at `:395`) and
 `Stockfish/src/uci.cpp:248` (`UCIEngine::bench`).
 
@@ -570,9 +577,10 @@ upstream afterwards.
 
 `BenchDefaults` and `BenchDefaultsCount` are exported from `bench_positions.h` so other
 harnesses can walk the same script. `benchmark.c` drives the run **through the engine's
-own UCI surface** (`uci_execute`), handing every script line to the same dispatcher a
-GUI's input reaches, so the signature measures the shipped command path rather than a
-private one that could drift from it.
+own UCI surface**: every `setoption`, `ucinewgame` and `position` line goes through
+`uci_execute` to the same dispatcher a GUI's input reaches, and every `go` through
+`uci_bench_go` to the same `go_line` parser minus the announcement, so the signature
+measures the shipped command path rather than a private one that could drift from it.
 
 ## The gates
 
@@ -600,11 +608,12 @@ output no golden can pin.
 and stderr, pipes the result through `normalize()`, and diffs against
 `tools/<name>.golden`.
 
-The twenty cases in `tools/cases/` cover the board dump, the handshake, malformed
-input and FEN boundaries, the position parser, the `go` grammar and its argument
-widths, the eval trace, perft output, search transcripts, Chess960, `compiler`,
-net swap, hash failure, `ucinewgame` and the rule50 key. `golden-coverage` holds
-the set in both directions.
+The cases in `tools/cases/` (`ls tools/cases/*.uci` counts them) cover the board
+dump, the handshake, malformed input and FEN boundaries, the position parser, the
+`go` grammar and its argument widths, the `go mate` bound, `searchmoves`,
+`nodestime`, the eval trace, perft output, search transcripts, Chess960, `compiler`,
+net swap, hash failure, `ucinewgame`, the rule50 key, and the `help`, unknown-command
+and comment lines. `golden-coverage` holds the set in both directions.
 
 #### normalize(), and what it costs
 
@@ -624,8 +633,9 @@ That is the first of eight stages, and ten substitutions in all. These four are
 wall-clock derived; the rest replace what the MACHINE or the TOOLCHAIN decides —
 the identity banner, the two `compiler` identity lines, the processor list, the
 NUMA binding suffix — plus one declared GAP, the `Network replica N` backing
-word, which `do_golden` expires by asserting the raw line still says
-`Local memory.`. A golden must pin **behaviour**, not the speed or the make of
+word, which `do_golden` expires by asserting the raw output still carries a
+`Network replica` line. It checks the line, not the word: a backing that stops
+saying `Local memory.` is still elided. A golden must pin **behaviour**, not the speed or the make of
 the machine that produced it; read the whole file as the list of what no golden
 guards.
 
@@ -662,10 +672,10 @@ shorter would compare two truncated searches. A case that declares a hold must r
 against the committed golden, so each golden is held to being upstream's bytes rather
 than a photograph of fcfish.
 
-`golden-update` drives FCFISH, so every resync silently converts oracle-derived
-goldens back into self-photographs — which is what happened to six of the eight
-during the c5aef2bf1 sync. `--write` re-derives from the oracle instead, and is what
-to reach for in place of `golden-update`. **LOCAL** — it needs the oracle build. See
+`golden-update` drives FCFISH, so a golden it writes is a self-photograph, and it
+refuses with exit 2 unless `FCFISH_GOLDEN_UPDATE_FROM_FCFISH=1` asks for one on
+purpose. `--write` re-derives from the oracle instead, and is what to reach for in
+place of `golden-update`. **LOCAL** — it needs the oracle build. See
 [`../tools/GOLDEN_PROVENANCE.md`](../tools/GOLDEN_PROVENANCE.md).
 
 ### `./build.sh golden-coverage`
@@ -718,7 +728,9 @@ shortening the run — nothing else in the tree reads that table.
 The only instrument that reaches the interrupted-search path. A `stop` inside a
 running search ends it wherever the clock got to — the final info line's node count
 moved 443388 → 460932 between two runs of one binary — so no byte-golden can hold it.
-**LOCAL**, ~40s.
+`./build.sh parity` does not run it; the `parity` job of
+`.github/workflows/fcfish_parity.yml` runs it as its own step on every push and pull
+request. ~40s.
 
 It drives a real interrupted search and asserts fifteen invariants. Five are the shapes a
 GUI sends: a stopped search returns exactly one **legal** bestmove and leaves an
@@ -739,8 +751,8 @@ and that thread was inside `setoption` -- and stopping the search is upstream's
 fix and this tree's, for that command only: every other command still waits a
 bounded search out, which the `ucinewgame` invariant holds.
 
-The last three are the remaining HANG shapes from the upstream defect register, each
-closed in this tree's code and reached by no gate until they were added: an
+Three more are the remaining HANG shapes from the upstream defect register, each
+closed in this tree's code: an
 `export_net` arriving during a live search (upstream rebuilt the network replicas
 under its own workers for it until `5266764b1`), a `go movetime 0` — which is an UNBOUNDED search here, because
 zero means absent everywhere below the parse — being stoppable, and a CRITICAL ERROR
@@ -756,4 +768,4 @@ reaches its cap in milliseconds, the bestmove must not come before `stop` or
 piped with its `go` at MultiPV 218, so the first iteration is still running when it
 lands, must leave no info line with an empty `pv`. Upstream's suite added the
 stalemate pair and the `pv` case with their fixes (`22586d22a`); the forced mate is
-this tree's, and every one of the four was red before this sweep's three fixes.
+this tree's.

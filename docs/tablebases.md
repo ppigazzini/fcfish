@@ -7,7 +7,7 @@ Audience: engine and platform contributors. The prober lives in `src/platform/`
 but the integration lives in `src/engine/search/`, which is why this page spans
 both zones rather than sitting inside [platform.md](platform.md).
 
-**Wired, and gated.** All six files under
+**Wired, and gated.** All six `.c` files under
 [`src/platform/syzygy/`](../src/platform/syzygy) plus
 [`tablebase.c`](../src/platform/tablebase.c) are in **both** `SOURCES` and
 `ENGINE_SOURCES`, the four UCI options are live, and `./build.sh tb` compares
@@ -18,7 +18,7 @@ any zone — sits outside the source arrays today; see
 **Tables are a runtime input, like the net**, and live beside it in
 `resources/syzygy/`. With no `SyzygyPath` the max cardinality is 0, the root
 ranking never runs and the in-search probe never fires. That is the state `bench`
-runs in, and it is why wiring the prober left the signature untouched.
+runs in, and it is why the prober cannot move the signature.
 
 ## Modules
 
@@ -37,9 +37,9 @@ runs in, and it is why wiring the prober left the signature untouched.
 | [`../src/shell/syzygy_option.c`](../src/shell/syzygy_option.c) | the four options, and the install that binds every seam |
 
 Goldens are named in each file's header. The core is upstream
-`syzygy/tbprobe.cpp`: `do_probe_table` at `:800`, `probe_table` at `:1429`,
-`search` at `:1456`, `probe_dtz` at `:1725`, `rank_root_moves` at `:1904`,
-`Tablebases::init` at `:1521`.
+`syzygy/tbprobe.cpp`: `do_probe_table` at `:844`, `probe_table` at `:1473`,
+`search` at `:1500`, `probe_dtz` at `:1768`, `rank_root_moves` at `:1944`,
+`Tablebases::init` at `:1564`.
 
 ## What the files are
 
@@ -82,24 +82,27 @@ that will not load. **Keep the diagnostic:** without it a corrupt table is
 indistinguishable from an absent one, and the engine silently stops probing with
 nothing to explain it.
 
-**Every refusal says so, not just the cheap one.** That rule was stated here and
-honoured at ONE of the reader's refusal sites — the length-shape check — while a
-bad magic and every refusal `set()` makes returned in silence, which is the case a
-crafted file actually reaches. All three report now, and the message names the
-file that was OPENED, so a table that is simply absent stays silent. The buffer
-carrying that name lives in a `noinline` helper: its callers open with the `ready`
-early return taken on every probe, and a frame sized for the refusal cost 0.13% of
-a probing search when it sat there.
+**Every refusal says so, not just the cheap one.** The reader refuses an opened
+file at three sites — the length-shape check, a bad magic, and every refusal
+`set()` makes, which is the case a crafted file actually reaches — and all three
+print the diagnostic. The message names the file that was OPENED, so a table that
+is simply absent stays silent. The buffer carrying that name lives in a `noinline`
+helper (`map_and_set_wdl`, `map_and_set_dtz`): its callers open with the `ready`
+early return taken on every probe, and `perf-budget-tb` read a frame sized for the
+refusal there as +0.13% of a probing search (`1fa52f9`).
 
 ### Concurrency
 
 `registry_init` is **not** thread-safe and is not called concurrently: upstream
 runs it from the `SyzygyPath` callback, off the search, and fcfish does the same
-from `syzygy_option.c`. Nothing in the code enforces that no search is running
-when it fires; the contract is documented, not checked.
+from `syzygy_option.c`. `registry_init` itself does not check that no search is
+running; `uci.c`'s dispatcher is what guarantees it, ending any running search
+(`engine_stop` first for `setoption`, then `engine_end_search`) before it applies
+`setoption` or `ucinewgame`, the two commands that reach it. A caller that reaches
+`tablebase_init` outside that loop gets no such guarantee.
 
 The two lazy maps **are** thread-safe, because every probing thread reaches them
-— upstream says so at `tbprobe.cpp:1384`. `registry_map_wdl` and
+— upstream says so at `tbprobe.cpp:1429`. `registry_map_wdl` and
 `registry_map_dtz` are double-checked locking: a lock-free `atomic_bool_load` of
 `ready`, then a mutex, then a recheck, then the map and parse, and only then the
 store that publishes the flag.
@@ -117,20 +120,21 @@ guarantee holds, at the cost of a fence on a path taken once per table per game.
 
 ## The compressed format, as implemented
 
-`registry_init`'s parse fills one `PairsData` per `(side, file)`, and what it
-fills is exactly the layers [`decode.c`](../src/platform/syzygy/decode.c) and
+The parse — `set` in `registry.c`, run on a table's first probe, not by
+`registry_init` — fills one `PairsData` per `(side, file)`, and what it fills is
+exactly the layers [`decode.c`](../src/platform/syzygy/decode.c) and
 [`tables.h`](../src/platform/syzygy/tables.h) implement:
 
 | Layer | What the code does |
 | --- | --- |
 | Symbols / btree | `LR` (`tables.h`) is a 3-byte entry packing two 12-bit symbols — `lr_left`/`lr_right` unpack them. `lr_right(e) == 0xFFF` marks a leaf, whose `lr_left(e)` is the stored value. Golden: upstream `SparseEntry` `tbprobe.cpp:192`, `LR` `:201`. |
-| Symbol lengths | `set_sym_len`, called from `decode_set_sizes` for every unvisited symbol, fills `d->symlen` by recursive descent over the btree: a leaf is 0, an internal symbol is `symlen[left] + symlen[right] + 1` — the count of values that symbol represents, minus one. Golden: `set_symlen` `tbprobe.cpp:1095`. |
-| Canonical Huffman | `decode_set_sizes` builds `d->base64` from `d->lowest_sym`, right-padded so `base64[i] >= base64[i+1]`, and records `min_sym_len`/`max_sym_len`. Golden: `set_sizes` `tbprobe.cpp:1125`, the `base64` comment at `:383`. |
-| Per-length tables | Three of the values `decode_pairs` formed per SYMBOL depend only on the symbol's LENGTH, of which a table has at most 63: the right-padding shift, the lowest symbol of that length, and the real bit length consumed. `decode_set_sizes` fills `len_shift`/`len_offset`/`len_real` once per table, turning five arithmetic operations and a read out of the mapping into three loads, and the subtraction folds in exactly — `base64[len]`'s low `shift` bits are zero and the scan only stops where `buf64 >= base64[len]`, so there is no borrow to lose. The per-symbol shift RANGE test went with them: the refusal above bounds it to `[1, 63]` for every length the scan can return, so it could not fire. |
-| Length in one load | The scan those tables are indexed BY is itself a table now. A code no longer than K bits owns a whole number of buckets of the stream word's top K bits, because `base64[]` is right-padded to 64, so `len_tab[buf64 >> len_tab_shift]` answers exactly what the walk searched for. `SYZYGY_LEN_TAB_MAX_BITS` is 12 and sits near a coverage knee rather than on a round number — the constant's own comment carries the three measurements and the three refused alternatives. A bucket the fill cannot decide says `SYZYGY_NO_FAST_LEN` and reaches the walk, which resumes at `d->escape_len` rather than at zero: a length under the cap owns whole buckets, so an undecided bucket holds no word of any length below `len_tab_bits - min_sym_len + 1`. **−7.09% and −4.00%** on the probing lane. |
-| Alphabet proved at load | `decode_pairs` no longer tests each decoded symbol against `symlen[]`'s domain. The scan stops at the FIRST `len` with `buf64 >= base64[len]`, so `buf64 <= base64[len - 1] - 1` for every length it can reach, which makes the largest symbol each length can name known in `decode_set_sizes` — where a table whose largest lies outside the domain is REFUSED, beside the non-canonical `base64[]` refusal. The proof is taken in 64 bits where the loop's sum truncates to a `Sym`, so proving the untruncated value in range is what proves the truncation never happened. **−1.13%**, and the per-symbol test is gone rather than moved. |
-| Indices | `SparseEntry` (`tables.h`) is 6 bytes (`block[4]`, `offset[2]`). `sparse_index_size` and `block_length_size` are computed in the registry parse from the table's `span`/`blocks_num` (`registry.c`). |
-| Pairs data | `decode_pairs` locates the block through the sparse index, walks `block_length[]` to the exact block, reads that block's bitstream in **big-endian** 64-bit windows, resolves the symbol's length through `len_tab`, then descends the `LR` btree to the leaf value. Golden: `decompress_pairs` `tbprobe.cpp:620`. |
+| Symbol lengths | `set_sym_len`, called from `decode_set_sizes` for every unvisited symbol, fills `d->symlen` by recursive descent over the btree: a leaf is 0, an internal symbol is `symlen[left] + symlen[right] + 1` — the count of values that symbol represents, minus one. Golden: `set_symlen` `tbprobe.cpp:1139`. |
+| Canonical Huffman | `decode_set_sizes` builds `d->base64` from `d->lowest_sym`, right-padded so `base64[i] >= base64[i+1]`, and records `min_sym_len`/`max_sym_len`. Golden: `set_sizes` `tbprobe.cpp:1169`, the `base64` comment at `:383`. |
+| Per-length tables | Three of the values a decoded symbol needs depend only on the symbol's LENGTH, of which a table has at most 63: the right-padding shift, the lowest symbol of that length, and the real bit length consumed. `decode_set_sizes` fills `len_shift`/`len_offset`/`len_real` once per table, so `decode_pairs` takes them as three loads rather than five arithmetic operations and a read out of the mapping, and the subtraction folds in exactly — `base64[len]`'s low `shift` bits are zero and the scan only stops where `buf64 >= base64[len]`, so there is no borrow to lose. `decode_pairs` carries no per-symbol shift RANGE test: the refusal above bounds the shift to `[1, 63]` for every length the scan can return. |
+| Length in one load | The scan those tables are indexed BY is itself a table. A code no longer than K bits owns a whole number of buckets of the stream word's top K bits, because `base64[]` is right-padded to 64, so `len_tab[buf64 >> len_tab_shift]` answers exactly what the walk searched for. `SYZYGY_LEN_TAB_MAX_BITS` is 12 and sits near a coverage knee rather than on a round number — the constant's own comment carries the three measurements and the three refused alternatives. A bucket the fill cannot decide says `SYZYGY_NO_FAST_LEN` and reaches the walk, which resumes at `d->escape_len` rather than at zero: a length under the cap owns whole buckets, so an undecided bucket holds no word of any length below `len_tab_bits - min_sym_len + 1`. `perf-budget-tb` at x86-64-sse41-popcnt read the two commits that built it as **−7.09%** (`d53cbdf`) and **−4.00%** (`d68ef5b`). |
+| Alphabet proved at load | `decode_pairs` does not test each decoded symbol against `symlen[]`'s domain. The scan stops at the FIRST `len` with `buf64 >= base64[len]`, so `buf64 <= base64[len - 1] - 1` for every length it can reach, which makes the largest symbol each length can name known in `decode_set_sizes` — where a table whose largest lies outside the domain is REFUSED, beside the non-canonical `base64[]` refusal. The proof is taken in 64 bits where the loop's sum truncates to a `Sym`, so proving the untruncated value in range is what proves the truncation never happened. `perf-budget-tb` at x86-64-sse41-popcnt read the change as **−1.13%** (`c684919`). |
+| Indices | `SparseEntry` (`tables.h`) is 6 bytes (`block[4]`, `offset[2]`). `sparse_index_size` and `block_length_size` are computed in `decode_set_sizes` (`decode.c`) from the table's `span`/`blocks_num`. |
+| Pairs data | `decode_pairs` locates the block through the sparse index, walks `block_length[]` to the exact block, reads that block's bitstream in **big-endian** 64-bit windows, resolves the symbol's length through `len_tab`, then descends the `LR` btree to the leaf value. Golden: `decompress_pairs` `tbprobe.cpp:664`. |
 | Single value | When `TB_FLAG_SINGLE_VALUE` is set, the table stores one value and `decode_pairs` returns it for every index without touching the bitstream at all. |
 
 The six [`decode.h`](../src/platform/syzygy/decode.h) flags —
@@ -149,7 +153,8 @@ position whose every legal move zeroes the fifty-move counter, so the probe
 recurses over captures (and, under `check_zeroing`, pawn moves) and compares.
 It does and undoes moves on the position it is given and **restores it exactly**,
 so the caller may hand it the live search position. Its `StateInfo` is a function
-local, as upstream's stack local at `tbprobe.cpp:1459` is — not shared state.
+local, not shared state; upstream's `search` (`tbprobe.cpp:1500`) declares none,
+because upstream's `Position` keeps its own ring of states (`position.h:219`).
 
 ### In-search: Step 7
 
@@ -168,10 +173,16 @@ value without cutting.
 list to `tb_rank_moves`, which ranks by DTZ and falls back to WDL. Two details
 that are upstream's and easy to get wrong:
 
-- the move is **undone before** the bail-out test (`tbprobe.cpp:1836-1838`), not after;
+- the move is **undone before** the bail-out test (`tbprobe.cpp:1878-1880`), not after;
 - on success the ranking sets `cardinality = 0` when DTZ was available or the
   best score is not a win, which is what **disables the in-search Step 7 probe**
   once the root is already resolved.
+
+A ranked root (`tb_config.root_in_tb`) also decides `seek_mate` on its own:
+`iterative_deepening` (`search_id.c`) takes it from whether the root move's
+`tb_score` is decisive, and reads the previous score against the threshold only
+when the root is not in the tables (upstream `search.cpp:391-394`). A root the
+tables call a draw never seeks a mate, whatever its previous score.
 
 The root path reaches the tables by serialising the position to FEN and calling
 `TbProbeFen`, not through the live-position seam — the ranking replays each root
@@ -193,7 +204,8 @@ below the mate band, an invariant it states as one fact written twice:
 score passes through: `SCORE_NON_DECISIVE` below `VALUE_TB_WIN_IN_MAX_PLY`,
 `SCORE_TABLEBASE` between there and `VALUE_TB` (carrying the signed distance to
 the outcome and which side wins), `SCORE_MATE` above it. `search_emit.c` calls
-it with these four thresholds live, never re-derived — the classifier takes
+it with three thresholds — `VALUE_TB_WIN_IN_MAX_PLY`, `VALUE_TB` and `VALUE_MATE`
+— live, never re-derived — the classifier takes
 them as arguments precisely so it stays a pure function nothing can drift from
 the search's own definitions.
 
@@ -233,7 +245,7 @@ until one is reordered.
 
 ## The options
 
-Four, all live, defaults from upstream `engine.cpp:123-133`:
+Four, all live, defaults from upstream `engine.cpp:121-131`:
 
 | Option | Default | Range |
 | --- | --- | --- |
@@ -256,7 +268,7 @@ A tablebase score with a one-move PV is useless to a user, so
 1. **Truncate** to what is still validated — follow the existing PV while each
    move keeps the top tablebase rank, and stop where it does not.
 2. **Extend** toward mate by repeatedly taking the top-ranked move, ranking ties
-   by opponent mobility as upstream does at `search.cpp:2240`.
+   by opponent mobility as upstream does at `search.cpp:2275-2278`.
 
 **The PV length and the number of moves made are the same counter.** Let them
 drift and the undo walk either leaves a move on the board or unmakes one that was
@@ -264,16 +276,17 @@ never made — which is why a draw detected inside a won line is undone *before*
 the break, keeping both in step.
 
 The deadline is half of `Move Overhead`, and only under time management. The
-warning is taken from **one final reading of the clock, after the undo walk**, as
-upstream does at `search.cpp:2290` — not from the loop breaks. A walk that never
+warning is taken from **one final reading of the clock, after the undo walk** —
+upstream's own final reading is at `search.cpp:2320`, on a walker copy it never
+undoes — not from the loop breaks. A walk that never
 trips a break can still finish over budget, and upstream warns there too: the
 condition is "the extension ran out of time", not "a loop stopped because of
 time".
 
 ## Gaps
 
-- **The `tb` gate is 3-man only** — but the cursed-win / blessed-loss branches of
-  `map_score_dtz` and `probe_dtz` are no longer unexercised. They need DTZ > 100,
+- **The `tb` gate is 3-man only**, so the cursed-win / blessed-loss branches of
+  `map_score_dtz` and `probe_dtz` have a step of their own. They need DTZ > 100,
   so only a 5-man table reaches them, and `./build.sh tb-cursed` drives exactly
   that against `tools/tb_cursed.golden` after `./build.sh tb-fetch 5`. It is
   deliberately outside `parity`, because it depends on tables `tb-fetch` does not
@@ -284,11 +297,16 @@ time".
   latter, refusing outright if the former has moved. See
   [tooling-ci.md](tooling-ci.md).
 - **The material key is local.** Upstream looks tables up by
-  `Position::material_key`; fcfish's `Position` carries none, so `registry.c`
-  hashes the piece counts with a private fixed-seed table. Only self-consistency
-  matters today, because the key never leaves the module — but the fix is to add
-  `Key material_key` to `StateInfo`, maintained incrementally by `pos_do_move`
-  exactly as upstream does.
+  `Position::material_key`. fcfish's `StateInfo` carries the same `material_key`,
+  maintained incrementally by `pos_do_move` and read through `pos_material_key`,
+  but the prober does not use it: `wdl.c` and `registry.c` hash the piece counts
+  with a table private to `registry.c` (`syzygy_material_key`), recomputed on every
+  probe. Only self-consistency matters today, because the key never leaves the
+  module. The fix is to key the registry by `pos_material_key` — and then to take
+  the home bucket from bits 1-12, as upstream's hash table does
+  at `tbprobe.cpp:522`, because bit 0 of every Zobrist key is the side to move and
+  only even buckets would start a run.
+
 **Not a gap, and listed here because it reads like one: `gives_check` is a
 contract the prober must honour, not a parameter it may ignore.** `pos_do_move`
 **trusts** the argument — `new_st->checkers` is derived from it rather than
@@ -298,15 +316,15 @@ recomputed from the board (`position.c`) — so every probe site passes the real
 there is not a cheap approximation; it hands the child an empty checkers set and
 the prober mis-probes with no diagnostic. Each site carries that note inline, and
 upstream reaches the same place differently: its `search<CheckZeroingMoves>` uses
-the two-argument `do_move`, which computes the predicate itself.
+the one-argument `do_move` (`position.h:433`), which computes the predicate itself.
 
 ## The gates
 
-Every bench position has more men on it than any table `tb-fetch` installs, so
-`registry.c`, `do_probe_table` and the decode loop are absent from the anchor, from
-`perf-budget` and from every counter this tree records. Nothing on this page is
-reachable by a gate that does not open a table on purpose, which is why there are
-seven of them.
+`bench` over its default position list runs with no `SyzygyPath`, so `registry.c`,
+`do_probe_table` and the decode loop are absent from the anchor, from `perf-budget`
+and from every other counter taken over that list. Nothing on this page is
+reachable by a gate that does not open a table on purpose, which is why every gate
+below opens one.
 
 | step | what it proves here | owned by |
 |---|---|---|
@@ -317,12 +335,13 @@ seven of them.
 | `tb-cursed-update` | nothing — it re-derives only the node-limited legs, and only once the oracle-pinned half is green | this page |
 | `fuzz-tb` | the parse under two libFuzzer lanes, neither of which subsumes the other | this page |
 | `malformed` | that a file refused yesterday is refused today, and that a mutated one that loads stays inside its arrays | this page |
-| `negative-control` | that `malformed` can fail — one row per family, and the second is HELD | [tooling-ci.md](tooling-ci.md) |
+| `negative-control` | that `malformed` can fail — four rows for the refused family, one for the absorbed, and that one is HELD | [tooling-ci.md](tooling-ci.md) |
 | `perf-budget-tb` | an instruction-count regression inside the reader, which `perf-budget` reads as free. **Run it on any edit under `src/platform/syzygy/`** | [performance.md](performance.md) |
 
 `./build.sh tb` runs two halves and reports them separately:
 
-- **discovery** — the `Found N WDL and N DTZ …` line with no path and with one;
+- **discovery** — the `Found N WDL and N DTZ …` line for a path that names no
+  directory and for the real one;
 - **the root probe** — `go depth 12` over `tools/cases/tb.fens`, scraping the
   **`info depth 1` line only**.
 
@@ -343,7 +362,7 @@ reallocation would leave that chain pointing into freed memory.
 `tb-fetch 5` five-man ones, and neither holds a DTZ line past MAX_PLY plies, so
 the capacity contract is gated at the type instead — `test_root_pv_capacity`,
 under `test`. Score, tbhits and pv are pinned, and so is the `d` command's probe
-with its state, which no other gate reads; nodes, seldepth and bestmove are not —
+with its state, which only this gate and `tb-cursed` read; nodes, seldepth and bestmove are not —
 they are search-side, and this is not a search gate.
 
 **A missing table reads as UNEXERCISED, never as a pass.** Without the full
@@ -372,8 +391,9 @@ a thousand times slower, and the only one that runs `set`, `set_groups`,
 3-man set when `./build.sh tb-fetch` has been run, so mutation starts from a
 table that parses, and says so in red when the tables are not there.
 
-Both lanes pass `-timeout`, because a corrupt btree could once make the descent run
-forever, so a hang is a finding. Both assert their executed count against a floor
+Both lanes pass `-timeout`, so a hang is a finding: a corrupt btree is an input
+that can loop the descent, which is why `decode_pairs` descends only while the
+symbol shrinks. Both assert their executed count against a floor
 rather than trusting an exit code — and the whole-file lane additionally floors what
 it REACHED, since an executed count cannot tell a decoder walked thousands of times
 from a parse refusing every file. Both are clang-only, libFuzzer having no gcc lane,
@@ -381,42 +401,43 @@ and both are out of `parity` for the same reason `fuzz-search` is: their own bui
 and a real time budget, and a clean run means "no crash in that budget", not "there
 is none".
 
-**The probe is not the only consumer of a score the file decided.** The
-whole-file lane stopped at `tablebase_probe_fen` — the value — while the ROOT
-RANKING is what indexes with it, through the five-entry `WdlToRank[wdl + 2]` and
-`WdlToValue[]` in `root_move_build.c`. That surface belonged to no tablebase
-lane, and an unbounded score reached it as a negative index. The lane now drives
-`root_moves_build` over the same position for the same reason it reaches the
-probe through `tablebase_init` rather than through `set`: it is the engine's own
-entry point, and a corrupt file reaches it on every `go`. Extend the lane
-whenever a new consumer reads a probe's answer.
+**The probe is not the only consumer of a score the file decided.**
+`tablebase_probe_fen` ends at the value; the ROOT RANKING indexes with it,
+through the five-entry `WdlToRank[wdl + 2]` and `WdlToValue[]` in
+`root_move_build.c`, where an unbounded score is a negative index. So the
+whole-file lane also drives `root_moves_build` over the same position, for the
+same reason it reaches the probe through `tablebase_init` rather than through
+`set`: it is the engine's own entry point, and a corrupt file reaches it on every
+`go`. Extend the lane whenever a new consumer reads a probe's answer.
 
 Treat the bounds in `decode.c`, `registry.c` and `wdl.c` as load bearing: the
 three bugs that gate found on its first run had survived a hand-written bounds
-pass that reads as complete, and the fourth — the WDL score itself, which
-`wdl.h` had promised was in -2..2 and nothing enforced — survived because no
-lane drove the code that indexed with it.
+pass that reads as complete. The WDL score is the fourth: `wdl.h` promises -2..2,
+and what holds it there is `do_probe_table`'s refusal of a raw value outside 0..4,
+which only a lane driving the code that indexes with it could test.
 
 **Fuzzing asks whether a bound can be broken; it does not ask whether one that
 held yesterday still holds.** `./build.sh malformed` is the regression half, and
-it runs in `parity` because it costs 2.4 s. Two families, and the second is the
-stronger:
+it runs in `parity` because it is cheap enough to (`time ./build.sh malformed` says
+how cheap). Two families, and the second is the stronger:
 
 - **REFUSED** — seven crafted tables, each wrong in one field. They prove a crafted
   table is refused SAFELY and says so: exit 0, no sanitizer report, a diagnostic
   naming the file, and the engine still answers. What they cannot prove is WHICH
   check fired, because the reader emits one message for every refusal — so their
-  names were re-derived against an instrumented build rather than trusted. Two
-  inherited from a sibling were dropped for gating nothing here, and one of them
-  came back when upstream 7316ef4e8 began refusing a table that declares more
-  symbols than a 12-bit Sym can name. It is the one fixture that is not an 80-byte
-  header: it carries a valid second side and a whole body, so the bound is the
-  only thing that can refuse it, and its twin at exactly 4096 symbols is a control
-  that must load in silence. The seventh is a KPvKP pair whose DTZ file claims to
-  store black to move: a symmetric table maps every position to white, so the file
-  answers "the other side" for both and `probe_dtz` recursed until the stack ran out
-  — the nightly fuzz lane's find, and a segfault in pristine upstream. Its twin with
-  the flag clear, as every real table has it, must load in silence.
+  names were re-derived against an instrumented build rather than trusted. A
+  sibling's `symbol-oob` is absent because it gates nothing here: `set_sym_len`
+  clamps an out-of-domain child rather than writing through it.
+  `symlen-past-domain` holds upstream 7316ef4e8's refusal of a table that declares
+  more symbols than a 12-bit Sym can name. It is the one fixture that is not an
+  80-byte header: it carries a valid second side and a whole body, so the bound is
+  the only thing that can refuse it, and its twin at exactly 4096 symbols is a
+  control that must load in silence. The seventh is a KPvKP pair whose DTZ file
+  claims to store black to move: a symmetric table maps every position to white,
+  so the file answers "the other side" for both, and without the refusal
+  `probe_dtz` recurses until the stack runs out — the `fuzz-tb` lane's find, and a
+  segfault in pristine upstream. Its twin with the flag clear, as every real table
+  has it, must load in silence.
 - **ABSORBED** — four real 3-man tables with a handful of bytes changed, replayed
   as byte lists rather than fuzz seeds. A fixture is a GENERATOR, not a blob: the
   interesting thing about it is which field is wrong. These LOAD, so the search reaches the
@@ -427,17 +448,19 @@ stronger:
   nothing saying which value was meant, so a reader cannot detect them and must
   not pretend to.
 
-Both families are held by `negative-control` rows, and the second row is what says
+Both families are held by `negative-control` rows. Four run by default and hold
+the refused family: a refusal that prints nothing, the symbol-count bound removed
+and tightened by one, and the symmetric-DTZ refusal removed. The fifth is what says
 the absorbed family reaches the decoder: remove the load-time alphabet proof —
 `largest >= symlen_size` in `decode_set_sizes` — and `symbol-past-end` becomes an
-ASan heap-buffer-overflow.
+ASan heap-buffer-overflow. That row is HELD, because the absorbed family needs the
+3-man corpus and narrows to green without it; run it with `./build.sh tb-fetch &&
+./build.sh negative-control malformed`.
 
-That row names the load-time proof because the check MOVED there, and the row did
-not follow it for two commits. A held row is not run, so nothing noticed, and the
-rot surfaced only on an explicit `./build.sh negative-control malformed`, as a rig
-fault rather than a verdict. The default run now greps each held row's search text
-and fails if the tree no longer carries it — a held row that cannot apply asserts
-nothing.
+A held row is not run, so its search text can rot with nothing noticing: the row
+then surfaces only on an explicit run, as a rig fault rather than a verdict. The
+default run therefore greps each held row's search text and fails if the tree no
+longer carries it — a held row that cannot apply asserts nothing.
 
 **Without the corpus the gate NARROWS rather than fails**, the way `tb` does: the
 crafted-header family and an empty-path control still run — that control is what

@@ -21,16 +21,14 @@ built from, and `ENGINE_SOURCES` is what `zone-check` and the test binary link.
 A file that is not in those arrays compiles nowhere, links nowhere, and is
 covered by **no gate** — not `signature`, not `perft`, not `golden`, not `test`.
 
-No file is in that state today — `SOURCES` and `ENGINE_SOURCES` between them
-enumerate every `.c` in the tree. That has not always been true, so treat it as a
-claim to re-check ([architecture.md](architecture.md) gives the one-line
-command) rather than as a standing property.
+No file under `src/` is in that state, and `zone-check` holds it so: it fails on a
+`.c` under `src/` that `SOURCES` does not list, and on one under `src/engine/` or
+`src/platform/` that `ENGINE_SOURCES` does not.
 
 A second failure mode sits one step past it and reads the same from the outside: a
 module that IS in `SOURCES`, compiles, links and is unit-tested, but that nothing in
-the engine calls. The thread pool and the NUMA runtime were there in that state
-until the wiring commit landed; the search drives them now. Each page below says
-which of its modules are wired and which are not.
+the engine calls. Each page below says which of its modules are wired and which
+are not.
 
 **That is a gap, not a design.** A module verified in isolation and left out of
 `SOURCES` is a module nothing defends against the next edit. Wiring it is part of
@@ -96,16 +94,17 @@ beside the Syzygy tables. `./build.sh net` reports and never downloads, so a cle
 build never depends on the network. Every `./build.sh` step that runs the engine
 runs it **from `resources/`**, which is how the file is found: the engine itself
 searches upstream's three candidates and no others, and the working directory is
-the second. Without a net the engine still runs, on the classical fallback
-described in [engine-eval.md](engine-eval.md), and says so through
-`info string`.
+the second. Without a net the engine answers `uci` and `isready`, and the first
+`go`, `bench` or `eval` prints upstream's `info string ERROR:` block and exits 1;
+[engine-eval.md](engine-eval.md) covers the load path.
 
 `./build.sh parity` is what to run before calling a byte-changing change done. It
 builds, zone-checks, format-checks, docs-lints, tests, and asserts the signature,
 the perft table and the UCI goldens. A gate whose tool is missing exits 127 and is
 **skipped, not passed** — `parity` names each one it skipped. Note the limit that
-follows from `SOURCES`: every one of those gates runs over the linked binary, so
-none of them sees a ported file that is not in the array.
+follows from `SOURCES`: the gates that run the engine run the linked binary, so a
+ported file outside the array is invisible to them, and `zone-check` is the gate
+that refuses one.
 
 ## Technology
 
@@ -116,8 +115,8 @@ none of them sees a ported file that is not in the array.
 | Build | [`../build.sh`](../build.sh) — an enumerated source list and one clang call per step; no Makefile, no CMake, no dependency tracking |
 | Warnings | `-Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion -Wsign-conversion`, with no suppression; `detect_enum_flags` additionally PROMOTES `enum-conversion`, `implicit-enum-enum-cast`, `implicit-int-conversion`, `unused-result` and `unused-parameter` to errors wherever the compiler accepts them |
 | Sanitizers | ASan + UBSan on the `debug` and `test` steps |
-| Slider attacks | magic bitboards in [`../src/engine/board/attacks.c`](../src/engine/board/attacks.c), built at startup by `attacks_init` |
-| Evaluation | NNUE, under `src/engine/eval/nnue/`, with an incremental accumulator the search brackets. The net is a runtime input; a build with no net falls back to a classical material + PSQT term that is **scaffolding** |
+| Slider attacks | magic bitboards in [`../src/engine/board/attacks.c`](../src/engine/board/attacks.c), built at startup by `attacks_init`; at avx2 and above the paired bishop-and-rook query, `both_attacks_bb`, is upstream's dual hyperbola quintessence instead |
+| Evaluation | NNUE, under `src/engine/eval/nnue/`, with an incremental accumulator the search brackets. The net is a runtime input, and a run without one exits at its first search; the classical material + PSQT term in `src/engine/eval/evaluate.c` is **scaffolding** |
 | Search | Lazy-SMP iterative-deepening alpha-beta with quiescence, a staged move picker, the history block and the time manager. The thread pool is driven: each worker's state lives in its own `SearchWorker` block, and `Threads` above 1 runs that many workers over one root |
 | Endgames | Syzygy WDL/DTZ probing, wired: the prober in `src/platform/syzygy/`, the root ranking and the Step 7 in-search probe. Tables are a runtime input — with no `SyzygyPath` the engine never probes |
 | Protocol | UCI |
@@ -136,19 +135,22 @@ fcfish/
 |   |   |                   zobrist, threats, repetition, FEN, legality, UCI moves
 |   |   |-- search/      -- the live search.c and its decomposition, movepick,
 |   |   |                   history, timeman, the TT
-|   |   |-- state/       -- per-worker layout, shared state, root moves, position
-|   |   |                   storage, limits (built, tested and driven)
+|   |   |-- state/       -- the per-worker block (histories, NNUE arena, root
+|   |   |                   position and moves) and its construction, the shared
+|   |   |                   atomics, the arena seam (built, tested and driven)
 |   |   `-- eval/        -- the dispatch and classical fallback, and nnue/ (the network)
 |   |-- platform/        -- the OS runtime: the monotonic clock, syzygy/ (the
 |   |                       tablebase prober), and thread, NUMA and memory
 |   |                       (built, tested and driven)
-|   `-- shell/           -- main (composition root), engine.c (the session and the
-|                           option table), uci.c (the transport), and bench
+|   `-- shell/           -- main (composition root), engine.c (the session),
+|                           engine_options.c (the option table), uci.c (the
+|                           transport), and bench
 |-- resources/           -- the external runtime inputs: the NNUE net and
 |                           syzygy/ (the tablebases). Fetched, never committed;
 |                           every ./build.sh step runs the engine from here
-|-- tools/               -- the gate inputs, the local perf scripts, and
-|                           upstream/ (the port map and the SHA pins)
+|-- tools/               -- the gate inputs (the port map among them), the local
+|                           perf scripts, and upstream/ (the SHA pins and the
+|                           oracle scripts)
 |-- tests/               -- test_main.c, the unit and property suite
 |-- docs/                -- this documentation
 `-- Copying.txt, AUTHORS -- GPL v3; Stockfish attribution
@@ -157,11 +159,10 @@ fcfish/
 There is no gap of that kind open: `build.sh` compiles every `.c` above, so each
 one is defended by the gates against the next edit.
 
-**Every file in this tree is fcfish-owned.** The imported Stockfish copies that
-used to sit in `tests/` and `scripts/` are gone: nothing consumed them, and a
-mirror that drifts manufactures rebase conflicts instead of smoothing them. The
-rebase path is the pinned SHA in `tools/upstream/`, which `./build.sh
-sync-status` checks. `tests/` remains, holding fcfish's own suite.
+**This tree carries no copy of upstream's `tests/` or `scripts/`**: nothing here
+would consume one, and a mirror that drifts manufactures rebase conflicts instead
+of smoothing them. The rebase path is the pinned SHA in `tools/upstream/`, which
+`./build.sh sync-status` checks. `tests/` holds fcfish's own suite.
 
 ## Every page carries `## The gates`
 
@@ -172,7 +173,8 @@ changing move generation finds `perft` on the movegen page rather than by
 grepping the tooling page.
 
 [tooling-ci.md](tooling-ci.md)'s section is the whole list, which is why it
-opens that page instead of ending it: the build script is that page's subject.
+comes early on that page instead of ending it: the build script is that page's
+subject.
 [references.md](references.md) and [glossary.md](glossary.md) hold no
 gates, and `tools/docs_lint.sh` carries the two-page exemption rather than
 letting them ship an empty table.
