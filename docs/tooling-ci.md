@@ -409,7 +409,7 @@ standing claim that fcfish may differ from the golden, which is the opposite of 
 this port is for, so each names what would retire it.
 
 Neither compares a COST. The instrument that asks whether the two engines run the
-same ALGORITHM is `perf_fingerprint.py --calls`, and it is
+same ALGORITHM is `perf_fingerprint.py compare --calls`, and it is
 [performance.md](performance.md)'s.
 
 ### Resyncing the pin
