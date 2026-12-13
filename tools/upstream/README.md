@@ -10,7 +10,6 @@ state and the tooling that makes that checkable.
 | **Golden** | `../Stockfish` | the definition of correct behaviour |
 | **Sibling** | `../zfish` | an independent Zig port of the same golden |
 | **Sibling** | `../rfish` | an independent Rust port of the same golden |
-| **Sibling** | `../fcfish` | an independent C17 port of the same golden |
 
 fcfish also has a **port source**, `../mcfish` — its C23 sibling, the same engine
 one language revision apart. It is not a reference for behaviour, so it is not in
@@ -24,18 +23,18 @@ is a bug report for the sibling.
 ### A sibling finding is a hypothesis, not a bug report
 
 Every rule below is written about zfish because that is where the pattern was
-paid for; each applies unchanged to `../rfish` and `../fcfish`. One rule the
-rfish sweeps added: **probe the named behaviour against the oracle before writing
-a fix.** Of the eleven behaviours the fourth rfish sweep named, seven were already
-correct here — the four that were not became `fe5ce25d`, `1f74af6f`, `328788ec`
-and `0b82edf4`, and the seven that were are recorded in those commit bodies so
-the next sweep does not re-probe them. `git log --grep=rfish` finds the set.
+paid for; each applies unchanged to `../rfish`. One rule the rfish sweeps added:
+**probe the named behaviour against the oracle before writing a fix.** Of the eleven
+behaviours the fourth rfish sweep named, seven were already correct in mcfish — the
+four that were not became mcfish `fe5ce25d`, `1f74af6f`, `328788ec` and
+`0b82edf4`, each ported here, and the seven that were are recorded in those commit
+bodies so the next sweep does not re-probe them. `git log --grep=rfish` finds the set.
 
 ### zfish is a sibling, not a source
 
 fcfish began as a port OF zfish — a complete, bit-exact Zig port of Stockfish,
 whose C++ templates, classes, RAII and operator overloading were already gone, so
-Zig → C17 was close to mechanical. **That relationship is over.** fcfish now ports
+Zig → C17 was close to mechanical. **That relationship is over.** fcfish ports
 from mcfish, and mcfish and zfish are peer ports of the same golden, each syncing
 to Stockfish on its own schedule. The rules below are mcfish's, and fcfish holds
 to them through it:
@@ -57,9 +56,8 @@ to them through it:
   credits mcfish in its subject, while PEXT in `attacks.c` and the AVX2 maddubs
   tier in `simd.h` sit here plainly with no citation at all. Read the code.
 - **A measurement does not transfer, in either direction.** This is symmetric and
-  it is the trap that has cost the most time. The C ports' accumulator row tile is 64
-  where zfish's is 128/256 (`ca6bb9c8`, `290a7e47`) because mcfish swept it and 64
-  won. zfish's runBack inline won 1.0% there and measured FLAT in mcfish,
+  it is the trap that has cost the most time. zfish's runBack inline won 1.0% there
+  and measured FLAT in mcfish,
   because its gain was Zig's missing TBAA forcing reloads that clang+LTO never
   paid. A width or an inline is tuned for the language, tier and tree it was
   measured on. Re-measure or do not take it.
@@ -91,9 +89,9 @@ not contain is red -- it is no upstream commit at all. It never reads the checko
 `HEAD`, which is routinely the fork's `refish` branch and says nothing about where
 upstream is; it only notes when that checkout is not the pin, since a grep of its
 `src/` then answers from another tree. It reports; it does not gate, because upstream
-moving is normal — the failure it catches is not noticing.
-Before this step existed nothing read the pins at all, and one sat five commits
-stale while reading as authoritative.
+moving is normal — the failure it catches is not noticing. It also reads
+`UPSTREAM_TARGET`, and fails when the file is missing, empty, not a commit in the
+golden, or behind the base.
 
 ## Tools
 

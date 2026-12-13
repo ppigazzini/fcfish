@@ -17,11 +17,11 @@ Both gates were green throughout.
 
 ## The audit, not this table, is the claim
 
-This page used to end with a table asserting each golden's provenance, and that
-table was **a claim no tool checked**. `./build.sh golden-update` drives fcfish, so
-every resync quietly converted oracle-derived goldens back into self-photographs
-while the table went on saying otherwise. It did exactly that during the c5aef2bf1
-sync, to six of the eight.
+A table asserting each golden's provenance would be **a claim no tool checks**.
+`./build.sh golden-update` drives fcfish, so a resync that reaches for it quietly
+converts oracle-derived goldens back into self-photographs while such a table goes
+on saying otherwise. During the c5aef2bf1 sync that happened to six of the eight
+goldens then in this directory.
 
 `./build.sh golden-audit` ([`upstream_golden_audit.sh`](upstream_golden_audit.sh))
 is the check. It drives the same `cases/*.uci` scripts through a **pristine upstream
@@ -30,20 +30,23 @@ re-derived on demand instead of remembered:
 
 ```
 ./build.sh golden-audit
-  golden-audit: 8 agree, 0 differ, 0 missing
+  golden-audit: <n> agree, 0 differ, 0 missing
   golden-audit: every golden matches what upstream itself produces
 ```
 
-**Every golden in this directory is upstream's own bytes**, `handshake` excepted on
-one line (below). Standing the audit up found a real divergence on its first run:
+**Every golden a `cases/*.uci` script produces is upstream's own bytes**, `handshake`
+excepted on one line (below); `signature.golden`, `tb_cursed.golden`'s node legs and
+the gitignored `instr_budget.golden` are fcfish's own numbers, and `tb.golden` has
+its own oracle regenerator (below). Standing the audit up found a real divergence on
+its first run:
 fcfish emitted the `go` line's processor and thread info strings only on the search
 path, because the perft arm returned from inside the argument loop — so `go perft`
 was missing two lines upstream prints. `chess960` and `perft` were green over that
 for as long as it existed, because both were photographs.
 
 **LOCAL**: the audit needs the pinned upstream tree and a built oracle, which a CI
-clone of this repo alone does not carry. The weekly `fcfish upstream check` workflow
-runs it, since that lane already clones the golden and builds the oracle.
+clone of this repo alone does not carry. The `fcfish upstream check` workflow runs
+it when dispatched, since that lane already clones the golden and builds the oracle.
 
 ## Regenerating one
 
@@ -59,9 +62,10 @@ Then run `./build.sh golden` and read what it says: a golden re-derived from the
 oracle turns red exactly where fcfish still has to change to match, which is the
 information the regeneration exists to produce.
 
-`./build.sh golden-update` still exists and still drives **fcfish**. It is for a
-case upstream cannot be driven through, and there are none today. Reaching for it
-in a resync is what put six self-photographs in this directory.
+`./build.sh golden-update` drives **fcfish**, and refuses (exit 2) unless
+`FCFISH_GOLDEN_UPDATE_FROM_FCFISH=1` is set. It is for a case upstream cannot be
+driven through, and there are none today. Reaching for it in a resync is what put
+six self-photographs in this directory.
 
 `tb.golden` has its own regenerator, `./build.sh tb-update`, which runs the oracle
 and refuses without the full 3-man set — there is no fcfish-derived path to it.
@@ -71,7 +75,7 @@ and refuses without the full 3-man set — there is no fcfish-derived path to it
 `hashfail` drives `setoption name Hash value 999999` — a 976 GB table no host here
 can back. fcfish prints upstream's own line on stderr and exits 1, which is what
 the golden records and what the oracle produced when the case was written
-(`64878c36`).
+(mcfish `64878c36`).
 
 Between upstream `7ab49b9b` and `5cae0fab` the oracle **segfaulted** on it and the
 audit read `hashfail` as differing with `exit=139`, because
@@ -81,11 +85,11 @@ It was entered in the size registry, advised with `madvise` before any check, an
 reached `TranspositionTable::resize`, whose null test saw a non-null pointer; the
 first write to the table faulted. `5cae0fab` maps `MAP_FAILED` to `nullptr` before
 the registry insert and moves the `madvise` behind the check, so the oracle prints
-and exits 1 again and the audit agrees. fcfish never reproduced it: its
-`map_large_aligned` has tested `MAP_FAILED` and returned `nullptr` throughout.
+and exits 1 again and the audit agrees. fcfish does not reproduce it: its
+`map_large_aligned` tests `MAP_FAILED` and returns `NULL`.
 
 The episode is the reason the rule at the top of this page is worth its space. For
-those eleven weeks the golden was **right and the oracle was wrong**, so the one
+that window the golden was **right and the oracle was wrong**, so the one
 correct action was to leave the golden alone: re-deriving it from the oracle would
 have pinned a crash, and `golden-update` — which drives fcfish — would have pinned
 fcfish's own answer as if nothing had been checked. Neither is adjudication. When
@@ -108,24 +112,31 @@ purpose: the line's absence is still a diff.
 
 ## What `normalize` hides, and why that is dangerous
 
-`normalize` elides volatile fields (time, nps) and **drops** upstream lines fcfish
-does not yet emit because the subsystem is unwired — the NUMA network-replica
-`info string`. Those drops are the only thing keeping a gap out of the goldens, so
-when the subsystem lands, delete its line from `normalize` FIRST and let the gate go
-red. A filter that outlives its gap silently stops comparing real output.
+`normalize` drops no line. It elides the volatile fields (time, nps, the totals'
+timing), replaces the identity banner, and keeps a line but elides its value where
+the value is the machine (the toolchain, the processor list, the NUMA binding
+suffix) or a declared gap: the NUMA `Network replica` line keeps its line and loses
+its backing word, because fcfish holds the net in process memory and says
+`Local memory.` where upstream maps it system-wide. That elision is the only thing
+keeping the gap out of the goldens, so when replication lands, delete its
+substitution from `normalize` FIRST and let the gate go red. A filter that outlives
+its gap silently stops comparing real output; `./build.sh golden` already fails if
+fcfish stops printing the line at all.
 
 The audit shares `normalize` with the gate rather than restating it: both source
 [`lib/normalize.sh`](lib/normalize.sh), the one definition. A second copy would
-drift from the first exactly when it matters — when a gap closes and its line must
-stop being dropped. The audit used to extract the function out of `build.sh` with a
-`sed`, which worked until someone moved it; sourcing a shared file cannot go stale
-that way, and the audit still refuses to run if the file defines no `normalize`.
+drift from the first exactly when it matters — when a gap closes and its
+substitution must go. Sourcing a shared file cannot go stale the way a `sed`
+extraction out of `build.sh` would, and the audit refuses to run if the file
+defines no `normalize`.
 
 ## Driving the oracle: a case containing `go` needs pauses
 
 The audit feeds each script to the oracle **line by line, with a settle after every
-`go`**, and that is not incidental. fcfish's `go` is synchronous, so the gate itself
-may pipe a whole script in at once; upstream searches on another thread, and a piped
+`go`**, and that is not incidental. fcfish waits a bounded search out before `quit`
+and before every command that changes state or prints (`src/shell/uci.c` calls
+`engine_end_search`; `setoption` stops the search instead), so the gate itself may
+pipe a whole script in at once; upstream searches on another thread, and a piped
 `go` is cut short by the next command and yields a depth-1 stub — so the comparison
 records a truncated search on upstream's side and reads as a divergence.
 
@@ -148,6 +159,9 @@ oracle's bytes exactly. Keep a case's `go` bounded — `go depth 5 mate 1` still
 exercises the mate limit, stopping at depth 1 — or the case is not answerable by
 this pair of drivers.
 
-The other rig detail is **cwd**. Every gate runs the engine from `resources/`, where
-the net lives; run the oracle from its own worktree instead and it loads no net, and
-every evaluation-bearing case differs for a reason that is not a divergence.
+The other rig detail is **cwd**. Every gate runs fcfish from `resources/`, where
+the net lives: fcfish embeds no net, so run from elsewhere it loads none unless a
+copy sits beside the binary, and every evaluation-bearing case differs for a reason
+that is not a divergence. The audit
+runs the oracle from `resources/` too, so a relative path in a case resolves in the
+same directory on both sides; the oracle itself embeds its default net.

@@ -7,12 +7,11 @@ sync-status` is what checks it against official-stockfish/Stockfish `master`.
 
 ## There is one reference tree, not two
 
-This file used to open with a table pinning `../Stockfish` **and** `../zfish`, and
-calling the second one fcfish's "port source". Both halves of that are now wrong,
-and it stayed wrong here for a month while [README.md](README.md) and
-[AGENTS.md](../../AGENTS.md) said the opposite two directories away.
+The one tree pinned here is `../Stockfish`. `../zfish` is neither pinned nor
+fcfish's port source, which is what [README.md](README.md) and
+[AGENTS.md](../../AGENTS.md) say too.
 
-fcfish was first ported FROM zfish, and **that relationship is over.** fcfish now
+fcfish was first ported FROM zfish, and **that relationship is over.** fcfish
 ports from `../mcfish`, its C23 sibling — the one tree it carries a range from —
 and [`mcfish_port.py`](mcfish_port.py) replays that range, taking its base from the
 newest `Port mcfish <sha>.` line on HEAD rather than from a pin file. zfish,
@@ -21,14 +20,15 @@ none is pinned here, and `sync-status` mentions none of them. The sweeps run in 
 directions and the log does not say which. [README.md](README.md) carries those
 rules and the evidence behind each one; do not re-derive them from this page.
 
-The pin table is gone rather than corrected because a second copy of a number that
-already lives in `UPSTREAM_BASE` is a number that can disagree with it, and did.
+There is no pin table here: a second copy of a number that already lives in
+`UPSTREAM_BASE` is a number that can disagree with it, and did.
 
 ## Rebuilding the oracle
 
 [`upstream_oracle.sh`](upstream_oracle.sh) archives the commit out of the golden's
 object store, builds it into `../.upstream-oracle`, and installs it only if it benches
-the commit's own declared `Bench:`. The golden's working tree and HEAD are not touched.
+the `Bench:` upstream declares at or before that commit (a `--patch` build skips the
+check). The golden's working tree and HEAD are not touched.
 Every port shares the directory, and `--prune` deletes the builds of other commits.
 
 The oracle is built at `ARCH=x86-64-sse41-popcnt` with `COMP=clang`. That
@@ -42,7 +42,7 @@ the ISA tier constant too.
 
 Not here. Each sync's pin-advance commit carries the whole range — what landed, what
 had no counterpart, and why — because a hand-maintained register beside the code is
-the thing this page just demonstrated rots. `git log --grep='chore(upstream)'` finds
+the thing that rots. `git log --grep='chore(upstream)'` finds
 them, and `git log --grep=zfish --grep=rfish --grep=refish` finds what each sibling
 sweep took and what it measured and refused.
 
@@ -53,10 +53,7 @@ commit half-ported and silently is how a port stops being one.
 
 fcfish's port began at Stockfish `ebcea3efe` (*VVLTC parameters tweak*,
 2026-07-16). It is written short on purpose: `docs_cite.sh` matches a backticked
-7–12 digit token, so the 40-character spelling this page used to carry was checked
-by nothing. It is kept as provenance, and it is the
-tree's **only** citation that is off-branch: an object in this clone, reachable
-from a ref, an ancestor of nothing here. That is the third of
-[`docs_cite.sh`](../docs_cite.sh)'s four tiers, and
-[writing.md](../../docs/writing.md) names this page as its example —
-`cite-check` reports it as `1 off-branch but reachable`.
+7–12 digit token, and a 40-character spelling would be checked by nothing. It is
+kept as provenance. It is not an object in this repository: `cite-check` finds it
+in the golden checkout `../Stockfish` and counts it among the citations resolved in
+a sibling, one of [`docs_cite.sh`](../docs_cite.sh)'s four tiers.
