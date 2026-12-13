@@ -23,12 +23,13 @@ this tree's source; none of them is an authority:
 | `../mcfish` | C23 | the **port source** — the same engine one language revision apart; see [tools/upstream/PORT_SOURCES.md](tools/upstream/PORT_SOURCES.md) |
 | `../zfish` | Zig | the tree fcfish was first ported FROM; that relationship is over |
 | `../rfish` | Rust | a peer port of mcfish's, swept into it four times |
-| `../Stockfish` branch `refish` | C++ | a refactor of the golden IN the golden's own checkout, on the same pin this tree tracks |
+| `../Stockfish` branch `refish` | C++ | a refactor of the golden IN the golden's own checkout, based on upstream master at or past the pin this tree tracks |
 
 **`refish` is the one that does not look like a sibling.** It lives in
 `../Stockfish` -- the golden's checkout -- as a branch, so `git log` there answers
 for it unless you say `upstream/master`. It is NOT the golden: `origin` is a fork,
-and `refish` carries 398 commits on top of upstream. Everything below applies to it
+and `refish` carries hundreds of commits on top of upstream (`git -C ../Stockfish
+rev-list --count upstream/master..refish`). Everything below applies to it
 exactly as to the other three, and its untracked dev notes carry a register of
 **thirty-four confirmed defects in upstream Stockfish**, each with a reproducer that
 was run. All thirty-four are closed or refuted in mcfish as of 2026-08-18, by
@@ -187,9 +188,11 @@ and every figure in one is mcfish's measurement, not re-taken on this tree.
   range the same way — find the sibling commit whose change this tree already
   carries and range from there. `cite-check` cannot warn you: it reads docs
   pages, so a rotted SHA in a commit BODY is silent. Two things make this
-  survivable: refish's base is the pin this tree tracks, so its whole log is
-  comparable; and it MOVES UNDER YOU — three commits landed mid-sweep, after the
-  opening `git log`, so re-read the tip before calling a range swept.
+  survivable: refish's base is upstream master (`git -C ../Stockfish merge-base
+  refish upstream/master`), at or a few commits past the pin this tree tracks, so
+  its whole log is comparable; and it MOVES UNDER YOU — three commits landed
+  mid-sweep, after the opening `git log`, so re-read the tip before calling a
+  range swept.
 - **Read the sibling's own per-compiler columns before writing a line.** The
   thirteenth sweep (2026-08-23) took five perf commits and refused thirteen, and
   every refusal was decided before any code was written. Five read NEUTRAL OR
@@ -242,7 +245,7 @@ and every figure in one is mcfish's measurement, not re-taken on this tree.
   express: the operation its change avoids is cheaper in this tree. Carrying a
   node's slider attack sets from its capture list to its quiet list is worth
   clang -0.10% there, where an attack set is a twenty-instruction hyperbola pass;
-  here `attacks_bb` is `_pext_u64` plus a table read (`attacks.c:142`), so the
+  here `attacks_bb` is `_pext_u64` plus a table read (`attacks.c:145`), so the
   cache read -0.002% at sse41 and **+0.013% at avx512icl**. Folding the
   continuation weight into its consistency multiplier read -0.025% at sse41 and
   **+0.043% at avx512icl** — a table load traded for an `imul` goes the wrong way
@@ -360,12 +363,12 @@ outside it is unwired, not deferred:
   (`search_set_option_source`), so an option a caller sets is the value the search
   reads. The zero-returning defaults in `search_common.c` are the headless fallback
   for the engine zone linked without a shell, not what the binary runs on.
-- **`go nodes N` matches upstream exactly** since two fixes: the time-check
-  counter persists across `go` (upstream resets it only in `ThreadPool::clear`),
-  and a no-legal-move root still bumps the TT generation (upstream runs
-  `tt.new_search()` before its `rootMoves.empty()` check). `bench <tt> 1 <N>
-  default nodes` equals the golden's total at every N tested, including the
-  full 51-position suite at N=100000.
+- **`go nodes N` matches upstream exactly**, and rests on two behaviours: the
+  time-check counter persists across `go` (between searches upstream resets it
+  only in `ThreadPool::clear`), and a no-legal-move root still bumps the TT
+  generation (upstream runs `tt.new_search()` before its `rootMoves.empty()`
+  check). `bench <tt> 1 <N> default nodes` equals the golden's total at every N
+  tested, including the full 51-position suite at N=100000.
 
 The bench signature in `tools/signature.golden` is **upstream's number**, and
 fcfish currently produces it — matching Stockfish at
@@ -458,7 +461,7 @@ measurement discipline) and [docs/performance.md](docs/performance.md)
 (the instruments and their blind spots) before proposing any optimisation —
 they carry every rule this tree has paid to learn, and each perf commit carries
 its measured evidence in its body: **the commit log is the ledger; search it
-before re-deriving an idea.** Four rules that outrank intuition here:
+before re-deriving an idea.** Seven rules that outrank intuition here:
 
 - **Establish the effect with `tools/nps_ab.sh` BEFORE opening a counter.** It reads
   the engines' own search clocks, so no startup is in it and nothing has to be
@@ -472,9 +475,9 @@ before re-deriving an idea.** Four rules that outrank intuition here:
   cost finding.
 - **Subtract startup, by measurement, or the instruction axis will lie to you.**
   `perf_counters.sh` counts the whole process and fcfish parses the net in about
-  half upstream's time. The spine instruction ratio reads 0.940 whole-process and
-  **1.002** startup-subtracted — the entire apparent lead was the net load, and
-  every standing taken before the correction carried it.
+  half upstream's time. On mcfish's spine pair in July 2026 the instruction ratio
+  read 0.940 whole-process and **1.002** startup-subtracted — the entire apparent
+  lead was the net load, and every standing taken before the correction carried it.
   `tools/perf_delta.py` does the subtraction on absolutes, the only place it can
   be done — **for instructions and macro-ops**. For CYCLES the same subtraction
   removes a term whose error rivals the effect, and it reported a 4.3% search
