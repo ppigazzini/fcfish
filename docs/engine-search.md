@@ -56,10 +56,11 @@ search that drifts from the first.
 **The search runs on N threads.** `SearchCtx` is the hot per-node context every
 node body threads through, and it lives inside a `SearchWorker` — one per thread,
 holding that worker's history tables, its NNUE arena and, on thread 0 only, the
-`SearchManager`. The driver is
-[`worker_set.c`](../src/engine/search/worker_set.c); the pool sum in
+`SearchManager`. The search reaches its workers through the `WorkerSet` seam in
+[`worker_set.c`](../src/engine/search/worker_set.c) — a one-worker set until the host
+installs [`worker_pool.c`](../src/platform/worker_pool.c)'s pool behind it; the pool sum in
 `check_time`, `Worker::elapsed`, `output_pv`, the `nodes as time` settle and the
-`best_move_changes` collection reach it through
+`best_move_changes` collection reach the pool through
 [`pool_source.h`](../src/engine/search/pool_source.h), which answers with thread
 0's own values at `Threads 1`. See
 [multithreading.md](multithreading.md).
@@ -67,15 +68,11 @@ holding that worker's history tables, its NNUE arena and, on thread 0 only, the
 **`SearchCtx`'s per-node fields are contiguous, and adding to it has a rule.**
 Everything a node reads — `hist`, `eval_arena`, the counters, `nmp_min_ply`,
 `root_depth`, `odd_thread`, `reductions`, `stop`, `is_main`, `eval_nnue_ready`,
-`time_state`, `tb_config` — sits inside the first 208 bytes (`offsetof(SearchCtx,
-limits)`; verify with `offsetof` rather than trusting this number after the next
-field is added). Anything read once per `go`, and the big arrays (`limits`,
-`last_iter_pv`), go **after** them. The rule exists because
-`last_iter_pv` was once declared in the middle of the block, which pushed `stop`,
-`is_main` and `time_state` out to offsets 584, 592 and 744 and made every node reach
-three further cache lines of context. Upstream's `Worker` keeps its per-node scalars
-adjacent for the same reason: the big things it embeds are at one end, not
-interleaved.
+`time_state`, `tb_config` — sits ahead of `limits`, so `offsetof(SearchCtx, limits)`
+is the size of the hot block: check it after adding a field. Anything read once per
+`go`, and the big arrays (`limits`, `last_iter_pv`), go **after** them. `last_iter_pv`
+is a ~500-byte array: declared in the middle of the block, it pushes `stop`, `is_main`
+and `time_state` onto further cache lines that every node then reaches.
 
 ## Iterative deepening
 
@@ -86,26 +83,32 @@ wrapper that adds `search_wait`. It:
 1. Registers the four seams and clears the stop / ponder flags, and deliberately
    does **not** touch the per-game manager scalars — the time-check counter and
    the previous-score terms carry ACROSS `go` within a game, because upstream
-   resets them only in `ThreadPool::clear`. Resetting them per `go` is the
-   divergence this tree had and fixed.
-2. Re-seeds every worker through `worker_root_setup`, which calls
+   resets them only in `ThreadPool::clear`. Resetting them per `go` searches a
+   different tree.
+2. Generates the legal root moves. With none, it still re-seeds every worker and
+   ages the TT, emits the mate / stalemate info line, and reports `bestmove (none)`
+   with a score of `mated_in(0)` or `VALUE_DRAW` — a pondering or infinite search
+   first waits on worker 0 for `stop` or `ponderhit`, as upstream's does
+   (`search.cpp:220`).
+3. Builds the ranked root move list through
+   [`root_move_build.c`](../src/engine/search/root_move_build.c). With no
+   `SyzygyPath` the probe seam reports zero cardinality, no ranking runs, and the
+   list keeps the order it was given: the `searchmoves` as the caller wrote them, or
+   the generator's.
+4. Re-seeds every worker through `worker_root_setup`, which calls
    `eval_acc_reset()` — **once per `go` per worker, not once per iteration** — so
    the first evaluation refreshes from this board rather than from the previous
    search's diffs.
-3. Generates the legal root moves. With none, it emits the mate / stalemate info
-   line plus `bestmove (none)` and returns `mated_in(0)` or `VALUE_DRAW`.
-4. Builds the ranked root move list through
-   [`root_move_build.c`](../src/engine/search/root_move_build.c). With no
-   `SyzygyPath` the probe seam reports zero cardinality, no ranking runs, and the
-   list is the move list in generator order.
 5. Fills the `SearchCtx` and the time budget through
    [`search_setup.c`](../src/engine/search/search_setup.c) — **once**, before the
    first node, so the recursion never re-derives any of it.
-`run_main_search`, dispatched onto worker 0's own OS thread once the prologue has
-returned, then starts the siblings, runs `iterative_deepening`, joins, votes the
-best worker, and emits the final PV (if the depth loop did not already) and
-`bestmove`. The dispatch is what leaves the UCI thread free to read a mid-search
-`stop`, `quit` or `ponderhit`.
+
+`run_main_search`, dispatched onto worker 0's own OS thread as the prologue's last
+step, then starts the siblings, runs `iterative_deepening`, waits for `stop` or
+`ponderhit` when the search is pondering or infinite (`search.cpp:235`), joins, votes
+the best worker, and emits the final PV (unless the depth loop already sent the line
+being played) and `bestmove`. The dispatch is what leaves the UCI thread free to read
+a mid-search `stop`, `quit` or `ponderhit`.
 
 The depth loop itself is [`search_id.c`](../src/engine/search/search_id.c): the
 `root_depth` walk, the aspiration window, the MultiPV lines, the skill handicap,
@@ -113,7 +116,8 @@ the forgotten-mate rollback and the per-iteration time decision.
 
 ### The seven sentinel frames
 
-`STACK_PAD` is 7, and `ss` is offset by it so `stack[i].ply == i - STACK_PAD`. That
+`STACK_PAD` is 7, and `ss` is offset by it so the root frame is `stack[STACK_PAD]`
+and `stack[STACK_PAD + p].ply == p`; the sentinels below it read ply 0. That
 padding is not slack: the continuation-history walk reads six frames back and the
 correction read reaches `(ss - 6)` too, so a root node at `stack[0]` would index
 before the array. `search_stack_init` gives every sentinel a valid base continuation page
@@ -150,12 +154,11 @@ body**, the way upstream's `search<NodeType>` is one function body. It is
 clones rather than through the body, for the same reason quiescence does;
 `search_node` is the tag dispatcher for callers whose NodeType is not a literal.
 
-That shape is load-bearing rather than incidental. The body was once split across
-two files joined by a 30-field state struct, and the struct had to be built at
-every interior node and then read back through a pointer; its field order even
-carried a comment about dodging a vectorizer lowering. Upstream keeps the move
-loop in the same lexical scope as the state it reads, so every one of those fields
-is a live local the optimizer can place in a register. Do not re-split it.
+That shape is load-bearing rather than incidental. Upstream keeps the move loop in
+the same lexical scope as the state it reads, so every value the loop reads is a live
+local the optimizer can place in a register. Split the body across two files and the
+halves are joined by a state struct that every interior node builds and then reads
+back through a pointer. Do not re-split it.
 
 Node order:
 
@@ -165,8 +168,8 @@ Node order:
 2. **Step 4 TT probe**, then **Step 5 static eval** through the correction
    histories, plus `improving`, `opponent_worsening` and the hindsight reduction
    adjustments.
-3. **Step 6** the non-PV early cutoff with the `cut_node == (ttValue >= beta)`
-   gate on it, the deep-TT verification search, and the depth penalty on an entry
+3. **Step 6** the non-PV early cutoff with the `cut_node == (ttValue >= beta) || depth > 4`
+   gate on it, the deep-TT verification probe, and the depth penalty on an entry
    that could not justify its cutoff. Cutoff and penalty share one outer `if`:
    non-PV, no excluded move, a valid value, a depth that can answer this window.
 4. **Step 7 tablebase probe**, gated on `tb_config.cardinality` — zero without a
@@ -194,8 +197,8 @@ from it, so the two cannot drift apart the way two independent flags can.
 key fragment collides eventually, so a stale move from an unrelated position will
 reach the picker. `pos_legal` in
 [`../src/engine/board/legality.c`](../src/engine/board/legality.c) is total over
-every move word, so it is the whole guard, as upstream's `Position::legal` is since
-`400c23f97`. Every generated move is legal already, so the TT move is the only one
+every move word, so it is the whole guard, as upstream's `Position::legal` is
+(upstream `400c23f97`). Every generated move is legal already, so the TT move is the only one
 the search tests. Deleting the guard buys nothing and makes the failure an illegal
 make on some future position.
 
@@ -218,8 +221,7 @@ further the side to move is already ahead of beta, the less of the tree the null
 has to see to make its point. The guard beside it is `beta >= -2028`, a plain bound rather
 than the mate-range predicate `value_is_loss` that reads more naturally there. That
 is deliberate and upstream's own: the reduction term costs mate finds when beta sits
-in decisive range, and the stricter numeric margin is what an earlier version of the
-patch was reverted for lacking. Do not "tidy" it back into `value_is_loss`.
+in decisive range. Do not "tidy" it back into `value_is_loss`.
 
 A null move that fails low by less than 57 is a near miss: passing almost held beta,
 so a real move likely does, and the rest of the node searches one ply shallower.
@@ -243,9 +245,9 @@ null move — see [engine-eval.md](engine-eval.md).
 
 ### The continuation index is the piece that LEFT `from`
 
-`search_do_move` reads the moved piece **before** the make, because upstream indexes
-the continuation pages by `DirtyPiece::pc`, which `Stockfish/src/position.cpp:856`
-fills from `piece_on(from)` ahead of the move. For a promotion that is the pawn, not
+`search_do_move` reads the moved piece **before** the make, because upstream's
+`Worker::do_move` indexes the continuation pages by `pos.moved_piece(move)`, read
+ahead of `pos.do_move` (`search.cpp:707`). For a promotion that is the pawn, not
 the piece standing on `to` afterwards. Reading it post-move is a divergence that
 only shows up in promotion-heavy positions, which is exactly where it is hardest to
 notice.
@@ -266,14 +268,15 @@ Two are worth stating because neither is about the tt move at all:
 - **Negative extension.** When the search neither proves the tt move singular nor
   multi-cuts, the tt move is reduced instead of extended — by 3, in the two cases
   where the tt move is assumed to fail high over beta and where the node is a cut
-  node. These were separately 3 and 2 until upstream collapsed them.
+  node.
 
 ### Reductions and margins
 
-Every margin, reduction weight and bonus scale lives in
-[`search_common.c`](../src/engine/search/search_common.c), and its header states the
-rule that governs all of them: **nothing there is derived, everything is
-transcribed.** Each constant is upstream's tuned value and each division truncates
+Most margins, reduction weights and bonus scales live in
+[`search_common.c`](../src/engine/search/search_common.c) — the rest, the LMR
+adjustments among them, are literals in the node bodies, as in upstream's — and its
+header states the rule that governs all of them: **nothing there is derived,
+everything is transcribed.** Each constant is upstream's tuned value and each division truncates
 toward zero, matching upstream's C++ integer division exactly. A cleaner
 formulation that moves a rounding boundary moves the node count, so a change there
 is a behaviour change even when it looks like a simplification.
@@ -299,17 +302,17 @@ never into `search_node`, so the search zone's only import cycle is `search_node
 own recursion.
 
 **Two clones, one per NodeType, as upstream instantiates `qsearch<PV>` and
-`qsearch<NonPV>`** (`search.cpp:743`). Quiescence is where most of the tree's nodes
+`qsearch<NonPV>`** (`search.cpp:781`). Quiescence is where most of the tree's nodes
 are, so a runtime `pv_node` flag costs four tests at every one of them.
 
 The specialization has to be written a particular way to exist at all: marking the
 body `always_inline` and calling it from two wrappers does nothing while the body
 recurses into *itself*, because a recursive function cannot be flattened — clang
 emits one shared copy and the flag stays live. **The recursion must go through the
-clone**, exactly as upstream's `qsearch<nodeType>` (`search.cpp:1849`) resolves to one
+clone**, exactly as upstream's `qsearch<nodeType>` (`search.cpp:1891`) resolves to one
 instantiation. Written that way the ternary folds to a direct call and the two bodies
-appear; written the other way the first attempt produced a single 4238-byte
-`qsearch_node_impl` and folded nothing.
+appear; written the other way clang emits a single shared `qsearch_node_impl` and
+folds nothing.
 
 **Stand-pat**: when not in check, evaluate first — through the correction tables,
 like the main node — and treat that score as a floor, since the side to move may
@@ -324,7 +327,7 @@ The mate test is conditional on being in check. A quiescence node with no captur
 is not terminal; it just has nothing left to try, and returning a mate score there
 would invent mates all over the tree.
 
-`search_qsearch.c` also owns the primitives both node bodies share — `pv_update`,
+`search_qsearch.c` and its header also own the primitives both node bodies share — `pv_update`,
 `is_shuffling`, `search_correction_value`, `adjust_key50` — because it is the half
 of the pair with no dependency on the other.
 
@@ -335,9 +338,9 @@ of the pair with no dependency on the other.
 
 **The picker borrows the caller's continuation array; it does not own one.**
 `movepick_init` takes the six-entry `contHist` the node already built before its move
-loop (upstream `search.cpp:1130`, and the picker's own constructor takes it at
-`movepick.cpp:160`). Quiescence hands over a **one**-element array, because its only
-scorer is the evasion one, which reads slot 0 alone (`search.cpp:1785`) — the size
+loop (upstream `search.cpp:1176`, and the picker's own constructor takes it at
+`movepick.cpp:213`). Quiescence hands over a **one**-element array, because its only
+scorer is the evasion one, which reads slot 0 alone (`search.cpp:1831`) — the size
 difference between the two call sites is part of the shape. The array is borrowed, so
 it must outlive the picker; ASan catches a caller that builds it in an inner scope.
 
@@ -357,10 +360,12 @@ different changes the move loop and therefore the tree, which is what `signature
 **The picker is a lazy state machine, not a sorted list.** `movepick_next` walks the
 stages in order and generates only when a stage demands it, so a node that fails
 high on the TT move never runs the generator at all. The stage constants are
-upstream's numbering, and the shape is load-bearing: `initMainStage` computes a
-stage by adding 1 when there is no TT move, **so each `*_TT` stage must be
-immediately followed by its init stage.** Inserting a stage between them silently
-skips generation.
+upstream's numbering (`movepick.cpp:30`), and the shape is load-bearing: every picker
+starts at `MP_TT`, or at `MP_INIT_FIRST_STAGE` when the caller's `mp_set_*_stage`
+helper finds the TT move unusable, and the init stage re-dispatches to `first_stage`,
+which is what kind of picker it is. **`MP_GOOD_QUIET` through `MP_EVASION` must stay
+consecutive:** `movepick_next` reaches them by one range test, so a stage inserted
+among them is walked as a list instead of being generated.
 
 Four chains exist — main, evasion, probcut, qsearch — and each ends by returning
 `MOVE_NONE`.
@@ -372,15 +377,15 @@ Two invariants a caller must respect:
 - **`tt_move` must already be known legal**; the picker does not check it.
   Pass `MOVE_NONE` when there is none.
 
-The move buffer is reused across stages: quiets are scored on top of the captures
-already consumed, so `cur` only moves forward and one `MAX_MOVES` buffer covers both
-lists.
+The move buffer is reused across stages: losing captures and losing quiets are copied
+into a prefix behind the cursor, and quiets are scored over the good captures already
+consumed, so one `MAX_MOVES` buffer covers both lists and the losers replay as one span
+at the end.
 
 `see_ge` is what splits good captures from bad, and there is exactly one of it:
 [`legality.c`](../src/engine/board/legality.c) defines it in the BOARD zone, where
 upstream keeps it on `Position`, and the picker is a caller like the node bodies
-are. The duplicate the picker once carried is gone — `fd6912a9` moved legality and
-SEE out of `position.c` — so a threshold change lands in one place.
+are, so a threshold change lands in one place.
 
 ## History
 
@@ -390,7 +395,7 @@ upstream splits them. `Histories` is what ONE worker owns and writes without
 synchronisation — butterfly (main), low-ply, capture, continuation-correction and the
 tt-move counter — plus a pointer to the `SharedHistories` bank its NUMA node shares:
 the two key-indexed tables (pawn, correction) and the continuation block
-(upstream `history.h:202`, `search.h:332`).
+(upstream `history.h:195`, `search.h:335`).
 
 The bank's key-indexed tables are **sized by the node's thread count**, as upstream's
 `DynStats` sizes them, so the index masks a one-thread run takes are upstream's
@@ -399,9 +404,9 @@ together — binding one without the other turns a wrapped index into an out-of-
 read.
 
 `history_clear` is upstream's `Worker::clear`: it fills this worker's own tables, fills
-the whole shared continuation block **on thread 0 of each NUMA node only** —
-upstream has every worker fill all of it, and the single-writer plain-store form
-here is what lets that fill vectorize — and
+the whole shared continuation block **on thread 0 of each NUMA node only**, as
+upstream's does (`search.cpp:753`) — the single-writer plain-store form here is what
+lets that fill vectorize — and
 clears only **its stripe** `[i * n / total, (i + 1) * n / total)` of the two
 key-indexed tables. With one worker the stripe is the whole table, which is why the
 single-threaded clear is unchanged by the split. The fill constants
@@ -423,14 +428,14 @@ cannot show.** `stats_update` never lets `|entry|` exceed the `D` it is called w
 The narrowing to `int16_t` at the end is therefore lossless for every `D` used here
 (the largest is 30000). **Raise a `D` above 32767 and the narrowing wraps
 silently** — a deep search would start reading a sign-flipped ordering score, and
-no gate would fail. Delete the decay term entirely and the addition itself becomes
-signed overflow, which is undefined behaviour that UBSan in `./build.sh test` sees
-only if a test searches deep enough to reach it.
+no gate would fail. Delete the decay term entirely and the sum leaves `int16_t`'s
+range: the narrowing is implementation-defined rather than undefined, so it wraps
+silently and the UBSan in `./build.sh test` does not report it.
 
 `history.c` owns the tables and not the walk: the stack-walking updates
 (`search_update_continuation_histories` and the quiet/all-stats updates around it)
 live in the search zone, as upstream keeps them in `search.cpp`. That is what stops
-`history.c` depending on `search.c`'s `Stack` layout. The walk offsets are the part
+`history.c` depending on the search zone's `Stack` layout (`search_types.h`). The walk offsets are the part
 to get right — the update at `ss` credits a different ply from the one at `ss - 1`.
 
 The block is cleared on `ucinewgame`, as upstream clears it: `engine_new_game` in
@@ -442,11 +447,11 @@ different tree — the bench drives its whole position list behind one
 ## The transposition table
 
 [`tt.h`](../src/engine/search/tt.h) / [`tt.c`](../src/engine/search/tt.c). `tt.h`
-owns the storage types as well as the probe, because the probe must inline into
-the node bodies and splitting the two would cycle the headers;
-[`../src/engine/state/tt_types.h`](../src/engine/state/tt_types.h) survives only as
-a forwarding include, so a state-zone file can name its `tt` reference without
-reaching across zones itself.
+owns the storage types, the `TT` instance's declaration and the inline entry readers
+as well as the probe's declaration; `tt_probe` itself is out of line in `tt.c`, as
+upstream's `TranspositionTable::probe` is.
+[`../src/engine/state/tt_types.h`](../src/engine/state/tt_types.h) is a forwarding
+include of `tt.h` that no file includes.
 
 This is upstream's table, ported faithfully. The layout:
 
@@ -475,11 +480,12 @@ on a probe hitting: correct play must survive the table being empty. `test_searc
 in [`../tests/test_main.c`](../tests/test_main.c) asserts one instance of this by
 clearing the table and re-finding a mate in one.
 
-M4 (multithreading) has landed, and every `TTEntry` field is a relaxed `_Atomic`
-(`tt.h`), accessed only through the `TT_LOAD`/`TT_STORE` macros — a plain access
-on an `_Atomic` member is seq_cst in C, which is not upstream's `RelaxedAtomic`,
-so the macros exist to keep every access relaxed rather than accidentally
-lock-prefixed. Relaxed suffices because there is no ordering to establish
+Every `TTEntry` field is a relaxed `_Atomic` (`tt.h`), to be accessed through the
+`TT_LOAD`/`TT_STORE` macros — a plain access on an `_Atomic` member is seq_cst in C,
+which is not upstream's `RelaxedAtomic`, so the macros exist to keep every access
+relaxed rather than accidentally lock-prefixed. Two sites in `tt.c` break that rule:
+`tt_save`'s secondary aging and `tt_penalize` pass a bare `entry->depth8` to
+`depth_saturating_sub`, a seq_cst load. Relaxed suffices because there is no ordering to establish
 between fields: the entry is validated by its tag after the read, and each field
 is read and written indivisibly, so a torn or rematerialised half-value never
 reaches the search. What relaxed atomicity does **not** give is cross-field
@@ -487,9 +493,8 @@ consistency: nothing stops one worker reading `depth8` from one store and
 `move16` from a different, concurrent one, so a `TTData` copy assembled from
 several field reads may be self-inconsistent as a whole — but it is a *copy*,
 and it does not change under the caller once taken. That is the property
-`tt_probe` is built to give. This is what killed the 10185 TSan reports a
-plain-member `TTEntry` produced on an 8-thread depth-14 search before the fields
-were made atomic.
+`tt_probe` is built to give, and plain members do not give it: a plain-member
+`TTEntry` drew 10185 TSan reports on an 8-thread depth-14 search.
 
 ### depth8, the occupancy test, and DEPTH_ENTRY_OFFSET
 
@@ -541,14 +546,14 @@ depth: that ratio is what stops the table filling with deep entries from an earl
 `tt_save` writes through that writer, and it declines to write:
 
 ```c
-if (b == BOUND_EXACT || (k & TT_KEY_MASK) != key21
+if (b == BOUND_EXACT || key_diff != 0
     || d - DEPTH_ENTRY_OFFSET + 2 * (int32_t) pv > (int32_t) TT_LOAD(entry->depth8) - 4
     || tt_entry_relative_age(entry, TT.generation8) != 0) { ...overwrite... }
 ```
 
 An exact bound always wins, a different position always wins, a stale entry always
-loses, and otherwise the new depth must beat the resident one — with a two-ply
-bonus for a PV entry and a four-ply grace for the resident.
+loses, and otherwise the new depth must beat the resident one less four plies — with
+a two-ply bonus for a PV store.
 
 **The move field is preserved separately**, before that test: a store with no move
 keeps the resident move when the key matches, because a stale move from the same
@@ -601,7 +606,7 @@ different tree while still playing plausible chess.
 the formulas testable without a running search. `search_tm_init`
 ([`search_setup.c`](../src/engine/search/search_setup.c)) is the stateful wrapper:
 it reads the options and the carried state into that record and stores the result.
-`search_go` calls it once, before the recursion starts, and the recursion never
+`search_go_start` calls it once, before the recursion starts, and the recursion never
 re-derives it. If it did, the node count would become a function of *when* the
 clock was read.
 
@@ -649,14 +654,17 @@ the recursion, run:
 
 `search_stop()` sets the `atomic_bool` the whole zone reads through
 `search_stopped`. The search runs on worker 0's thread while the UCI loop keeps
-reading stdin, so a `stop` (or `quit`) arriving mid-search is seen and calls it: the
-flag is set by `stop`/`quit`, by `check_time` on a deadline, or by the driver itself
-once a sibling votes a decisive line. A `go infinite` terminates on `stop`. How the
+reading stdin, so a `stop` arriving mid-search is seen and calls it, and so does a
+`quit` when the search is unbounded (a bounded one is waited out). The flag is also
+set by `check_time` on a deadline or a node limit, by the depth loop's per-iteration
+time decision or a satisfied `go mate`, and by `run_main_search` once thread 0's
+depth loop returns, which ends the siblings. A `go infinite` terminates on `stop`. How the
 shell hands the search off and which commands wait for it is in
 [shell.md](shell.md).
 
-An aborted iteration is discarded by the depth loop rather than by the node bodies,
-and the abort paths in `search_id.c` are where the care is: a proven-loss score from
+An aborted iteration is settled by the depth loop rather than by the node bodies,
+which only return; the root moves it finished keep their new scores. The abort paths
+in `search_id.c` are where the care is: a proven-loss score from
 an aborted search is rolled back to the previous iteration's, an aborted MultiPV line
 cannot overtake a completed one, and a mate found in an earlier iteration is never
 replaced by a later iteration that failed to re-find it.
@@ -685,7 +693,8 @@ The indirection through `ShellOptionInt` is why the shell's registration survive
 `OptionIntByName` would have it overwritten on the first search and every option
 would silently revert to the facade. The three Syzygy reads
 (`OptionSyzygyProbeDepth`, `OptionSyzygyProbeLimit`, `OptionSyzygy50MoveRule`) are
-registered the same way, by `syzygy_option.c`. See [shell.md](shell.md).
+written straight into their seam pointers by `syzygy_option.c`, which holds because
+`install_seams` does not touch them. See [shell.md](shell.md).
 
 **The anchor cannot see a divergence off its own position list.** The bench is 51
 fixed positions, so a fault that never fires on them leaves every gate green. The
@@ -694,7 +703,7 @@ before and after any change here, and treat a position that moves as a finding
 rather than as noise. [tooling-ci.md](tooling-ci.md) owns both instruments.
 
 The zone's remaining open items are owned elsewhere, because they are not properties
-of the node bodies: no unit test constructs a `SearchWorker`
+of the node bodies: no unit test builds a worker set above one worker
 ([multithreading.md](multithreading.md)), and the cursed-win branches are gated
 outside `parity` ([tablebases.md](tablebases.md)).
 

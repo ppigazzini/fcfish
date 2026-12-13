@@ -32,6 +32,9 @@ thread is [`tools/nps_threads.sh`](../tools/nps_threads.sh), which makes the nod
 count its input for exactly this reason. Lazy-SMP threads still overshoot a budget by
 a little and by a different amount each run, which is why its node check is a band.
 
+Every figure in this section was measured at `6bd6030`; the search and the default net
+have changed since, so re-run the `bench` commands above for current ones.
+
 [`worker_pool.c`](../src/platform/worker_pool.c) is the driver: it owns
 the pool, one `SearchWorker` per thread, one shared history bank per occupied NUMA
 node, the summed counters, and the worker set the vote scans.
@@ -50,7 +53,7 @@ returns immediately too.
 
 | Module | Owns |
 | --- | --- |
-| [`thread_runtime.c`](../src/platform/thread_runtime.c) | the mutex / condition-variable / atomic primitives |
+| [`thread_runtime.c`](../src/platform/thread_runtime.c) | the mutex and condition-variable primitives; the atomics its header re-exports live in [`atomic.h`](../src/engine/state/atomic.h) |
 | [`thread.c`](../src/platform/thread.c) | one OS thread and its idle-loop handshake |
 | [`thread_pool.c`](../src/platform/thread_pool.c) | the worker pool, the shared stop flag, the NUMA binding plan |
 | [`numa.c`](../src/platform/numa.c) | the topology model and thread distribution |
@@ -62,7 +65,7 @@ returns immediately too.
 | [`pool_source.h`](../src/engine/search/pool_source.h) | the seam through which the search reads the pool's totals |
 
 Goldens: upstream `thread.cpp` / `thread.h` for the pool and the idle loop,
-`numa.h` for the topology, `memory.cpp` for the allocator, `search.h:311`
+`numa.h` for the topology, `memory.cpp` for the allocator, `search.h:318`
 (`Worker`) for the layout.
 
 ## The model
@@ -74,8 +77,9 @@ communication — the shared TT is the entire coordination mechanism.
 
 Two consequences shape everything here:
 
-- **`Threads 1` must be bit-identical to no pool at all.** A pool of one performs
-  no binding, no distribution and no cross-thread synchronisation beyond a single
+- **`Threads 1` must be bit-identical to no pool at all.** A pool of one performs,
+  under the default `auto` policy, no binding, no distribution and no cross-thread
+  synchronisation beyond a single
   idle-loop handshake, its summed counters are thread 0's own counters, and its
   vote has one candidate. That is the property the `signature` gate rests on.
 - **Nothing may make thread 0's behaviour depend on an address, a clock or
@@ -96,29 +100,33 @@ while the loop sits between iterations.
 `worker` is deliberately an opaque `void *` in `thread.c`. The pool's injected
 `ThreadBuilder` attaches the search payload and this module never dereferences
 it, which is what keeps the thread vehicle separable from the search zone it will
-drive — and what lets `zone-check` keep `platform/` free of `engine/`.
+drive: `thread.c` names no search type.
 
 Teardown order is a contract: **join the idle loop first**, so no thread can
 touch `worker` afterwards, and only then hand the attached block back to whoever
 built it.
 
-Binding happens *on the thread itself*, before its worker is built, so the
-worker's one allocation is first-touched on the node that will own it.
+Binding happens *on the thread itself*, before its worker is built — but
+`thread_pool_set` calls the builder on its own calling thread, not on the bound one, so
+the worker's pages are first-touched on the caller's node. Upstream allocates its
+`Worker` inside the thread's own job, after the bind (`thread.cpp:74`). That gap is
+open; see below.
 
 ## Shared vs per-worker state
 
-Every piece of per-worker state now lives in one `SearchWorker` block, built by
+Every piece of per-worker state lives in one `SearchWorker` block, built by
 [`worker_construct.c`](../src/engine/state/worker_construct.c) and allocated from
-the page allocator so it arrives zeroed and first-touched on the node its thread
-will run on.
+the page allocator so it arrives zeroed. It is built on the thread that called
+`thread_pool_set`, so it is first-touched on that thread's node rather than on the
+node its worker will run on (see *What is missing*).
 
-| What | Where it was | Where it is |
-| --- | --- | --- |
-| the whole `SearchCtx` | a static in `search.c` | `w->ctx` |
-| the history tables | a static `Histories` in `history.c` | `w->hist` |
-| the NNUE accumulator, refresh cache and ply counter | three statics in `evaluate.c` | `w->eval_arena`, an opaque `EvalArena` |
-| the time manager and the carried-over scores | statics in `search.c` | `w->manager`, thread 0's only |
-| `calls_cnt`, `stop_on_ponderhit`, `ponder` | statics in `search.c` | `w->manager` |
+| What | Where it is |
+| --- | --- |
+| the whole `SearchCtx` | `w->ctx` |
+| the history tables | `w->hist` |
+| the NNUE accumulator, refresh cache and ply counter | `w->eval_arena`, an opaque `EvalArena` |
+| the time manager and the carried-over scores | `w->manager`, thread 0's only |
+| `calls_cnt`, `stop_on_ponderhit`, `ponder` | `w->manager` |
 
 **A sibling has no `SearchManager` and that is the whole of the difference.**
 Upstream hands it a null manager pointer and so does this tree: `w->manager` is
@@ -143,9 +151,9 @@ table, which is why the single-threaded clear matches upstream whether or not th
 stripe is honoured — and why it must still be honoured, or two workers race and a
 third range is never cleared at all. The continuation block is deliberately *not*
 striped either: every entry takes the same value, so thread 0 of each NUMA node
-fills the whole block alone with plain, vectorizable stores. That is equivalent
-to upstream's every-worker fill, and race-free because `thread_pool_set` joins
-every worker build before a search begins.
+fills the whole block alone with plain, vectorizable stores, as upstream's thread 0
+of each node does (`search.cpp:753`). It is race-free because `thread_pool_set` runs
+every worker build to completion before a search begins.
 
 ### Reading the pool's totals
 
@@ -154,7 +162,8 @@ Upstream draws a POOL TOTAL at five places — `check_time`, `Worker::elapsed`,
 `tb_hits()`, and the best-move-change collection sums every worker's own counter
 directly — and reads the worker's own counter everywhere else. The
 distinction is not cosmetic: a value drawn from the pool sum depends on when the
-siblings were scheduled, so **no search decision may be taken on one**.
+siblings were scheduled, so **nothing inside the tree may be decided on one** — the
+five places decide only when the search stops and what it reports.
 
 [`pool_source.h`](../src/engine/search/pool_source.h) is that seam. Each hook is
 null until the driver installs it, and a null hook reads as this worker's own
@@ -163,10 +172,13 @@ worker, and that worker is thread 0 — which is what keeps `./build.sh signatur
 bit-exact across the wiring.
 
 `ctx->nodes`, `ctx->tb_hits` and `ctx->best_move_changes` are `_Atomic uint64_t`
-read and written **relaxed**, through the `ctx_*` accessors. Each has exactly one
-writer, so the read-modify-write needs no atomicity — only the store's visibility,
-which is why the accessors are a load/store pair and compile to the instructions
-the plain integers did.
+read and written **relaxed**, through the `ctx_*` accessors. `nodes` and `tb_hits`
+each have exactly one writer, so the read-modify-write needs no atomicity — only the
+store's visibility, which is why the accessors are a load/store pair and compile to
+the instructions the plain integers did. `best_move_changes` has two: its worker
+increments it and thread 0's collection resets it, so a reset landing between an
+increment's load and store is lost — as it is upstream, whose `RelaxedAtomic`
+increment is the same load/store pair (`misc.h:369`).
 
 ### The thread vote
 
@@ -181,20 +193,25 @@ thread 0's move, which is upstream's own condition — and why `bench`, and ever
 
 ## Memory ordering
 
-`stop` and `increase_depth` are **sequentially consistent**, deliberately.
-Upstream's are plain `std::atomic_bool` reads and writes; only two sites in the
-whole engine opt out, the in-tree abort checks that spell `memory_order_relaxed`
-explicitly. Making every access relaxed is not a free optimisation — `stop` is
-raised by one thread and must be seen by every other worker's depth loop, and
-under relaxed ordering the compiler may hoist the load out of that loop
-entirely. The pool's own accessors are seq_cst; the engine reads the flags
-through the raw `atomic_bool *` the pool hands it, relaxed, at exactly those
-abort checks and at the ID loop's ponder and increase-depth reads.
+The pool's own accessors to `stop` and `increase_depth` are **sequentially
+consistent**, deliberately. Upstream's are plain `std::atomic_bool` reads and
+writes; only two sites in the whole engine opt out, the in-tree abort checks that
+spell `memory_order_relaxed` explicitly. Making every access relaxed is not a free
+optimisation — `stop` is raised by one thread and must be seen by every other
+worker's depth loop, and under relaxed ordering the compiler may hoist the load out
+of that loop entirely. The engine, though, reaches both flags through the raw
+`atomic_bool *` the pool hands it, and every access through that pointer is
+relaxed: the two abort checks (`search_stopped`), and also the depth loop's `stop`
+reads and writes and its `increase_depth` read and write (`search_id.c`),
+`check_time`'s `stop` write, and the post-loop waits in `search.c` — sites upstream
+leaves seq_cst. [`atomic.h`](../src/engine/state/atomic.h) reserves relaxed for the
+two abort checks; the rest break that rule, and the divergence is open.
 
 The per-worker counters go the other way: `nodes`, `tb_hits` and
-`best_move_changes` are relaxed, because upstream wraps them in `RelaxedAtomic`
-and other threads only ever *read* them for reporting. **No search decision may
-be taken on another worker's counter.**
+`best_move_changes` are relaxed, because upstream wraps them in `RelaxedAtomic`.
+Other threads read them only for reporting and the stop decisions above, and
+thread 0's collection resets `best_move_changes`. **No decision inside the tree
+may be taken on another worker's counter.**
 
 ## NUMA
 
@@ -204,8 +221,9 @@ and adding it twice is refused rather than silently moving it, because a topolog
 where one CPU appears twice makes every distribution answer arbitrary.
 `node_insert_sorted` takes an ascending-append fast path when the CPU is greater
 than the node's current tail, and falls back to a binary search otherwise, so
-insertion is `O(log n)` rather than a linear scan from zero — closing a
-quadratic-DoS surface reachable through a crafted `NumaPolicy` string.
+finding the slot is `O(log n)` rather than a linear scan from zero, and an ascending
+range appends without moving anything — closing a quadratic-DoS surface reachable
+through a crafted `NumaPolicy` string.
 
 The topology is read from `/sys` rather than by linking libnuma, so the build
 keeps its no-dependencies property. It fails soft everywhere: no `/sys`, no
@@ -231,7 +249,7 @@ whole box.
 `worker_pool_numa_config_string` (`worker_pool.c`, backed by
 `numa_config_to_string` in `numa.c`) renders the installed topology, and
 `worker_pool_thread_binding_string` renders the `"placed/cpus"`-per-node split
-joined by `:`, returning `nullptr` when nothing is bound. `src/shell/engine.c`'s
+joined by `:`, returning `NULL` when nothing is bound. `src/shell/engine.c`'s
 `engine_report_threads` prints both before every `go`, `go perft` included — upstream emits them on the `go` line before it parses an argument — and only `bench`'s internal `go` suppresses them;
 and `engine_options.c`'s `on_numa_policy`/`thread_allocation_string` print the
 same pair from the `NumaPolicy`/`Threads` `setoption` callbacks — see
@@ -255,16 +273,23 @@ a wider accumulator would move the ties and hand a different node to a thread.
 ## What is missing, precisely
 
 - **The NNUE network is not registered for NUMA replication.** A
-  `NumaReplicationContext` is now constructed and `NumaPolicy` reaches it, but
-  nothing calls `numa_context_attach`, so the registry is empty and a policy
+  `NumaReplicationContext` is constructed (`worker_pool.c`) and `NumaPolicy` reaches
+  it, but nothing calls `numa_context_attach`, so the registry is empty and a policy
   change re-partitions the threads without re-replicating any weights. On a
   single-node host that is the whole of the difference; on a multi-node one every
   worker reads the net from the node that loaded it.
+- **A worker's pages land on the wrong node.** `thread_pool_set` binds each thread
+  and then calls the builder (`builder_build`, `worker_pool.c`) on its own calling
+  thread, so every `SearchWorker` block — megabytes of history tables — is
+  first-touched on the node of whichever thread asked for the pool, not on the node
+  its worker runs on. Upstream builds the `Worker` inside the bound thread's job
+  (`thread.cpp:74`). On a single-node host nothing differs; on a multi-node one every
+  worker off the caller's node reads its own tables across the interconnect.
 - **`numa_config_string` has no caller.** It renders the process affinity mask
-  rather than the bound topology — the shape `Available processors: …` used to
-  report before the fix that wired `numa_config_to_string`/
-  `worker_pool_numa_config_string` in above. It is dead code now, superseded
-  rather than merely unwired; nothing should come to call it.
+  rather than the bound topology, which is not what `Available processors: …`
+  reports — that is `numa_config_to_string` through
+  `worker_pool_numa_config_string` above. It is superseded rather than merely
+  unwired; nothing should come to call it.
 - **`page_alloc_set` has no unit test.** `test_page_allocator` covers the two
   allocator surfaces and the mapping count (platform.md), but not the hook
   that replaces them. The `eva` gate separately proves `memory.c`'s
@@ -272,27 +297,28 @@ a wider accumulator would move the ties and hand a different node to a thread.
   non-empty large block is mapped, and the mapping is not Eva-provable (the
   kernel does not model the syscall's returned pointer as valid), which is the
   half `test_page_allocator` holds instead.
-- **No test constructs a `SearchWorker`.** The pool churn test covers
-  `thread.c` / `thread_pool.c` / `thread_runtime.c`; the worker set, the shared
-  banks and the vote are covered only by `tsan-search` and by the multi-thread
-  runs, not by the unit suite.
+- **No unit test builds a worker set above one worker.** The unit suite's
+  searches run on `worker_set.c`'s one-worker default, which constructs a single
+  `SearchWorker`; the pool churn test covers `thread.c` / `thread_pool.c` /
+  `thread_runtime.c`. The pool's worker set (`worker_pool.c`), the per-node shared
+  banks and a vote over more than one worker are covered only by `tsan-search` and
+  by the multi-thread runs.
 
 ## What the wiring commit decided
 
-For the record, in the order the dependencies forced:
+The decisions the wiring rests on, in the order their dependencies force:
 
-1. `Histories` split into worker-owned and node-shared halves, with the shared
+1. `Histories` is split into worker-owned and node-shared halves, with the shared
    bank sized by its node's thread count and cleared in stripes.
-2. `SearchCtx`, the NNUE arenas and the per-search scalars moved into the
-   `SearchWorker` block, which was itself rebuilt on the live search types after
-   the parallel record set in `src/engine/state/` was deleted.
-3. The pool's `stop` / `increase_depth` made the only copies.
-4. The node sum, the thread vote and `best_move_changes` routed through
-   `pool_source.h`, which answers with thread 0's own values at `Threads 1`.
-5. `NumaPolicy` dispatched to `numa_context_set_system` / `_hardware` / `_none` /
-   `_from_string`, and refused rather than degraded when it names no node.
-
-`-lpthread` was already on every link line.
+2. `SearchCtx`, the NNUE arenas and the per-search scalars live in the
+   `SearchWorker` block, built on the live search types; `src/engine/state/` holds
+   no parallel record set.
+3. The pool's `stop` / `increase_depth` are the only copies.
+4. The node and tb-hit sums and the `best_move_changes` collection route through
+   `pool_source.h`, which answers with thread 0's own values at `Threads 1`; the
+   thread vote reaches the set through the `WorkerSet` seam.
+5. `NumaPolicy` dispatches to `numa_context_set_system` / `_hardware` / `_none` /
+   `_from_string`, and is refused rather than degraded when it names no node.
 
 ## The gates
 
@@ -335,12 +361,9 @@ test. `tsan-search` builds the **whole engine**, shell included, and drives one
 observed at all. It takes an optional depth and thread count
 (`./build.sh tsan-search 14 8`).
 
-This is now the gate that means something. Before the pool was driven it reported
-0 races **because the process never left one thread**, and that number was
-recorded as a baseline rather than a result: a race needs two threads to fire, and
-zero on one thread is a measurement of the thread count, not of the state. Read
-any run of this step against that history — the tempting reading of a small number
-is the wrong one.
+A race needs two threads to fire, so 0 races from a process that never left one
+thread is a measurement of the thread count, not of the state — the tempting reading
+of a small number is the wrong one.
 
 That reading is not left to the reader. The step samples `/proc/<pid>/task` while
 the search runs and reports the **peak OS thread count**, then acts on it: fewer
