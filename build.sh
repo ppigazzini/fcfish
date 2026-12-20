@@ -190,10 +190,9 @@ CFLAGS_COMMON=(
 # own selector table (scripts/get_native_properties.sh, set_arch_x86_64), row for row
 # and in its order, so `native` picks the tier upstream's `ARCH=native` picks. The flags
 # are compared the way upstream compares them -- lowercased, with every `_` and `.`
-# removed, so `avx512_vbmi2` reads `avx512vbmi2` and `sse4_1` reads `sse41`. Two rows are
-# more than a flag list, as upstream's are: sse3-popcnt takes `sse3` OR its cpuinfo
-# spelling `pni`, and bmi2 refuses AMD families 21 and 23 (Bulldozer through Excavator,
-# Zen 1 and Zen 2), whose pext is microcode -- seven macro-ops at a reciprocal
+# removed, so `avx512_vbmi2` reads `avx512vbmi2` and `sse4_1` reads `sse41`. One row is
+# more than a flag list, as upstream's is: bmi2 refuses AMD families 21 and 23
+# (Bulldozer through Excavator, Zen 1 and Zen 2), whose pext is microcode -- seven macro-ops at a reciprocal
 # throughput of 18-19 cycles against one op and 3 cycles on Zen 3 and later. Those hosts
 # take avx2, which carries no BMI2 and so takes the magic multiply, as upstream's
 # x86-64-avx2 does.
@@ -205,8 +204,6 @@ ARCH_TIERS=(
   "bmi2|bmi2"
   "avx2|avx2"
   "sse41|sse41 popcnt"
-  "ssse3|ssse3"
-  "sse3-popcnt|popcnt"
   "x86-64|"
 )
 
@@ -235,9 +232,6 @@ tier_runs_on_host() {
     tier=${row%%|*}
     [[ $tier == "$1" ]] || continue
     want=${row#*|}
-    if [[ $tier == sse3-popcnt ]]; then
-      [[ $flags == *" sse3 "* || $flags == *" pni "* ]] || return 1
-    fi
     for f in $want; do
       [[ $flags == *" $f "* ]] || return 1
     done
@@ -279,8 +273,6 @@ FCFISH_ARCH_SELECTOR=$FCFISH_ARCH
 # x86-64-avx2 sets pext.
 case "$FCFISH_ARCH" in
   x86-64)      CFLAGS_ARCH=(-msse -msse2) ;;
-  sse3-popcnt) CFLAGS_ARCH=(-msse -msse2 -msse3 -mpopcnt) ;;
-  ssse3)       CFLAGS_ARCH=(-msse -msse2 -mssse3) ;;
   sse41)       CFLAGS_ARCH=(-msse -msse2 -msse3 -mssse3 -msse4.1 -mpopcnt) ;;
   avx2)        CFLAGS_ARCH=(-mavx2 -mbmi -mpopcnt) ;;
   bmi2)        CFLAGS_ARCH=(-mavx2 -mbmi -mbmi2 -mpopcnt) ;;
