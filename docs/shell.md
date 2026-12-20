@@ -26,7 +26,7 @@ search actually exiting. Those hold whatever the clock did, and they need no ref
 — which is why they are the right shape here rather than an fcfish-authored
 expectation of upstream's output.
 
-Three of the fifteen are a different claim: the engine still **answers at all**. An
+Three of the sixteen are a different claim: the engine still **answers at all**. An
 `export_net` arriving during a live search, a `go movetime 0` — unbounded here,
 because zero means absent everywhere below the parse — and a critical error raised
 while workers sit inside a tablebase probe. None of them changes an answer; each stops
@@ -732,7 +732,7 @@ moved 443388 → 460932 between two runs of one binary — so no byte-golden can
 `.github/workflows/fcfish_parity.yml` runs it as its own step on every push and pull
 request. ~40s.
 
-It drives a real interrupted search and asserts fifteen invariants. Five are the shapes a
+It drives a real interrupted search and asserts sixteen invariants. Five are the shapes a
 GUI sends: a stopped search returns exactly one **legal** bestmove and leaves an
 engine that still answers `isready`; a `stop` with no search running answers nothing;
 `quit` mid-search exits; and the same `stop` and `quit` again in the ZERO-WAIT shape —
@@ -769,3 +769,8 @@ piped with its `go` at MultiPV 218, so the first iteration is still running when
 lands, must leave no info line with an empty `pv`. Upstream's suite added the
 stalemate pair and the `pv` case with their fixes (`22586d22a`); the forced mate is
 this tree's.
+
+The sixteenth is upstream's too (`64e2b0cea`): a running `go ponder` ended by `stop`
+rather than `ponderhit` answers exactly one legal bestmove. The first invariant stops
+`go infinite`, and the `ponderhit` transcript ends a ponder the other way, so nothing
+here had stopped one.
