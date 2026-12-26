@@ -14,6 +14,8 @@
 #ifndef FCFISH_BENCHMARK_H
 #define FCFISH_BENCHMARK_H
 
+#include "command_runner.h"
+
 #include <stdint.h>
 
 // Search to upstream's depth unless the caller names another
@@ -31,7 +33,8 @@ enum { BENCH_DEFAULT_DEPTH = 13 };
 // fenFile is `default` (upstream's list), `current` (the position now set), or a
 // path to a file of FENs, one per line. limitType is depth, nodes, movetime, perft
 // or eval. Pass NULL or "" for upstream's defaults, which are what the signature
-// anchor is defined against. Golden: `Stockfish/src/benchmark.cpp:390`.
-uint64_t benchmark_run(const char *args);
+// anchor is defined against. Every script line goes through RUN.
+// Golden: `Stockfish/src/benchmark.cpp:390`.
+uint64_t benchmark_run(const char *args, const CommandRunner *run);
 
 #endif  // FCFISH_BENCHMARK_H
