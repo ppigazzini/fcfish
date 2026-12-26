@@ -38,10 +38,12 @@ practices, and that requires every translation unit to parse under the Frama-C
 kernel — a source-analysing prover has its own front end, and Frama-C's
 `-std c23` frontend still rejects `nullptr`, fixed-underlying-type enums and
 `[[attributes]]`. mcfish walked its whole C23 feature set against Frama-C
-33.0~beta, the newest release, and it rejects 9 of the 14 features that tree uses —
-several of them lexical (`auto`, digit separators, `[[attributes]]`), so no macro
-can stand in. C17 is the newest standard the kernel reads without a reject, so the
-tree targets C17 and spells each C23 construct in a form the kernel reads.
+33.0~beta, and it rejects 9 of the 14 features that tree uses — several of them
+lexical (`auto`, digit separators, `[[attributes]]`), so no macro can stand in. The
+[changelog](https://www.frama-c.com/html/changelog.html) is where that would
+change, and through 34.0 the only C23 it adds is the `bool` keywords. C17 is the
+newest standard the kernel reads without a reject, so the tree targets C17 and
+spells each C23 construct in a form the kernel reads.
 
 ### How each C23 feature is spelt here
 

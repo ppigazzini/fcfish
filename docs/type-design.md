@@ -79,9 +79,10 @@ which is a rename dressed as a guarantee. C17 has no `constexpr`, so where the
 number must also be a constant expression — a `static_assert` — it gets one
 enumeration-constant owner the struct is built from, as `HIST_CONTINUATION_D` is.
 
-**C's third option is absent.** WG14's strong-typedef proposal (`_Newtype`, the
-`[[strong]]` attribute) would give a distinct type that still participates in
-arithmetic, which is exactly what a score or a key would need. It is a proposal
+**C's third option is absent.** WG14's strong-typedef proposal, the `[[strong]]`
+attribute, would give a type that refuses every other strong type and still
+participates in arithmetic, which is what a score or a key would need. A plain integer
+would still convert into it without a cast. It is a proposal
 for a future revision, implemented by no compiler this port builds with, and
 [references.md](references.md) carries it as a thing to watch rather than a
 thing to use.

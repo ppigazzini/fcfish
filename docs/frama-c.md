@@ -22,7 +22,7 @@ standard it parses in full.
 Frama-C is an OCaml program distributed through [opam](https://opam.ocaml.org/), the
 OCaml package manager. The WP plugin proves verification conditions by handing them
 to external SMT provers, which opam (or a release binary) installs separately and
-[Why3](https://www.why3.org/) then registers.
+[Why3](https://why3.org/) then registers.
 
 ### From scratch on Ubuntu 24.04 (including WSL2)
 
