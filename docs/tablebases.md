@@ -74,22 +74,19 @@ Discovery walks the colon-separated path list, builds each material stem
 counted but does not decide existence. Files are **not** read at discovery time —
 only their presence is checked.
 
-**A corrupt file does not kill the process.** Upstream prints `Corrupt tablebase
-file` and `exit()`s (`syzygy/tbprobe.cpp:283` and `:314`); fcfish prints the same
-diagnostic and reports that file unavailable, so one bad table does not take a
-GUI's engine down mid-game — the same fail-soft choice fcfish makes for a net
-that will not load. **Keep the diagnostic:** without it a corrupt table is
-indistinguishable from an absent one, and the engine silently stops probing with
-nothing to explain it.
+**A table that cannot be used stops the engine.** A wrong size, a bad magic, a header
+that does not fit the file and a file the system will not map each print the file's
+name and end the process with exit 1, as upstream does (`syzygy/tbprobe.cpp:283` and
+`:314`). The user named the directory, so the engine must not play on without the
+table. A table that is simply absent stays silent.
 
-**Every refusal says so, not just the cheap one.** The reader refuses an opened
-file at three sites — the length-shape check, a bad magic, and every refusal
-`set()` makes, which is the case a crafted file actually reaches — and all three
-print the diagnostic. The message names the file that was OPENED, so a table that
-is simply absent stays silent. The buffer carrying that name lives in a `noinline`
-helper (`map_and_set_wdl`, `map_and_set_dtz`): its callers open with the `ready`
-early return taken on every probe, and `perf-budget-tb` read a frame sized for the
-refusal there as +0.13% of a probing search (`1fa52f9`).
+The exit is `_Exit`, not upstream's `exit`. The first probe is what opens a table, so
+the refusal may come from a search thread, and `exit` there runs the handlers while the
+UCI thread and the other workers are still using what they tear down. The buffer
+carrying that name lives in a `noinline` helper (`map_and_set_wdl`, `map_and_set_dtz`):
+its callers open with the `ready` early return taken on every probe, and
+`perf-budget-tb` read a frame sized for the refusal there as +0.13% of a probing search
+(`1fa52f9`).
 
 ### Concurrency
 
@@ -421,9 +418,9 @@ held yesterday still holds.** `./build.sh malformed` is the regression half, and
 it runs in `parity` because it is cheap enough to (`time ./build.sh malformed` says
 how cheap). Two families, and the second is the stronger:
 
-- **REFUSED** — seven crafted tables, each wrong in one field. They prove a crafted
-  table is refused SAFELY and says so: exit 0, no sanitizer report, a diagnostic
-  naming the file, and the engine still answers. What they cannot prove is WHICH
+- **REFUSED** — eight crafted tables, each wrong in one field. They prove a crafted
+  table is refused SAFELY and stops the engine: exit 1 with stdin still open, no
+  sanitizer report, a diagnostic naming the file, and no move. What they cannot prove is WHICH
   check fired, because the reader emits one message for every refusal — so their
   names were re-derived against an instrumented build rather than trusted. A
   sibling's `symbol-oob` is absent because it gates nothing here: `set_sym_len`
@@ -437,21 +434,23 @@ how cheap). Two families, and the second is the stronger:
   so the file answers "the other side" for both, and without the refusal
   `probe_dtz` recurses until the stack runs out — the `fuzz-tb` lane's find, and a
   segfault in pristine upstream. Its twin with the flag clear, as every real table
-  has it, must load in silence.
+  has it, must load in silence. The eighth is the bad magic again under a root that
+  has no table, so a search thread opens it.
 - **ABSORBED** — four real 3-man tables with a handful of bytes changed, replayed
   as byte lists rather than fuzz seeds. A fixture is a GENERATOR, not a blob: the
-  interesting thing about it is which field is wrong. These LOAD, so the search reaches the
+  interesting thing about it is which field is wrong. Three LOAD, so the search reaches the
   decode loop, which is where the per-symbol bounds live and where no crafted
   header can reach: an 80-byte file is refused long before, its sparse index alone
   outrunning the file. Their judge asks for SURVIVAL, not a diagnostic — these land
   on fields whose only constraint is internal consistency, and the format records
   nothing saying which value was meant, so a reader cannot detect them and must
-  not pretend to.
+  not pretend to. The fourth, `symbol-past-end`, names a symbol outside the alphabet,
+  which the load-time proof sees, so it is refused like a crafted one.
 
-Both families are held by `negative-control` rows. Four run by default and hold
-the refused family: a refusal that prints nothing, the symbol-count bound removed
-and tightened by one, and the symmetric-DTZ refusal removed. The fifth is what says
-the absorbed family reaches the decoder: remove the load-time alphabet proof —
+Both families are held by `negative-control` rows. Five run by default and hold
+the refused family: a refusal that prints nothing, one that plays on, the symbol-count
+bound removed and tightened by one, and the symmetric-DTZ refusal removed. The sixth is
+what says the mutated tables reach the decoder: remove the load-time alphabet proof —
 `largest >= symlen_size` in `decode_set_sizes` — and `symbol-past-end` becomes an
 ASan heap-buffer-overflow. That row is HELD, because the absorbed family needs the
 3-man corpus and narrows to green without it; run it with `./build.sh tb-fetch &&
