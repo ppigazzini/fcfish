@@ -741,11 +741,12 @@ often here as upstream.
 [`../tools/fingerprint_known.txt`](../tools/fingerprint_known.txt)**, each of which
 states what it would take to retire the entry. A listed group that comes back EXACT
 is reported as RETIRABLE rather than passed in silence, so the list expires in its
-own direction the way a held `negative-control` row does. Three groups are listed,
-each because a symbol is inlined away so the row measures its own regex: `movepick`
-and the accumulator-apply group, whose fcfish symbols `movepick_next` and
-`nnue_acc_apply_combined_delta` do not survive LTO, and `is_draw`, whose upstream
-symbol clang folds into its callers.
+own direction the way a held `negative-control` row does. In three of the four listed
+groups a symbol is inlined away, so the row measures its own regex: `movepick`, whose
+fcfish symbol `movepick_next` does not survive LTO, and `is_draw` and `threats`, whose
+upstream symbols clang folds into their callers. The fourth, for the accumulator,
+compares the incremental kernel here with the one function upstream has for every kind
+of update.
 
 It holds the ALGORITHM, which every other differential is blind to. The anchor, the
 goldens and the node differential all compare VALUES, so each passes over a state

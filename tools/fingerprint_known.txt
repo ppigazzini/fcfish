@@ -40,3 +40,12 @@ is_draw
 # when upstream keeps those symbols, or by teaching the tool to attribute an inlined
 # callee to its callers.
 threats
+
+# UPSTREAM sends every update of an accumulator through update_accumulator since
+# 3c56285fa, where fcfish keeps a kernel for each kind and the row names the incremental
+# one. Counted here on bench 16 1 8 (207220 nodes): 189,607 incremental updates, 13,381
+# refreshes, 13,264 of them with a cache entry to bring up to date, and 8,179 hybrid
+# steps with 6,688 old and 7,880 new entries to bring up to date, 238,999 together and
+# the oracle's count exactly. RETIRE when the refresh and hybrid kernels are symbols the
+# row can add, each fused one counted as the updates it holds.
+acc_apply
