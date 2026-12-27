@@ -30,12 +30,12 @@ re-derived on demand instead of remembered:
 
 ```
 ./build.sh golden-audit
-  golden-audit: <n> agree, 0 differ, 0 missing
+  golden-audit: <n> agree, 0 differ, 0 missing, 1 not upstream's
   golden-audit: every golden matches what upstream itself produces
 ```
 
 **Every golden a `cases/*.uci` script produces is upstream's own bytes**, `handshake`
-excepted on one line (below); `signature.golden`, `tb_cursed.golden`'s node legs and
+excepted on one line and `numarefused` as a whole (both below); `signature.golden`, `tb_cursed.golden`'s node legs and
 the gitignored `instr_budget.golden` are fcfish's own numbers, and `tb.golden` has
 its own oracle regenerator (below). Standing the audit up found a real divergence on
 its first run:
@@ -64,8 +64,8 @@ information the regeneration exists to produce.
 
 `./build.sh golden-update` drives **fcfish**, and refuses (exit 2) unless
 `FCFISH_GOLDEN_UPDATE_FROM_FCFISH=1` is set. It is for a case upstream cannot be
-driven through, and there are none today. Reaching for it in a resync is what put
-six self-photographs in this directory.
+driven through, and `numarefused` is the only one. Reaching for it in a resync is what
+put six self-photographs in this directory.
 
 `tb.golden` has its own regenerator, `./build.sh tb-update`, which runs the oracle
 and refuses without the full 3-man set — there is no fcfish-derived path to it.
@@ -109,6 +109,17 @@ The substitution is the whole exception, and it must stay one `sed` on one
 anchored line. Widen it and the gate stops comparing the option table, which is
 the only thing it exists to compare. It is a **substitution and not a drop** on
 purpose: the line's absence is still a diff.
+
+## `numarefused`: the one case that is not upstream's
+
+A `NumaPolicy` that names no usable topology is refused here, and the session goes on
+under the policy accepted last. Upstream ends the process on it since `bdd7e18ed`, so
+no script that sends one can be driven through the oracle. The case says so in its
+first line, `# not upstream's: `, and the audit reports it without comparing it.
+
+Upstream at `288d1d9fd` still answered the script, and its output is this golden but for
+the defect that `bdd7e18ed` ends: each `Using` line after a refused value carried
+` with NUMA node thread binding`, because the pool read that value back from the option.
 
 ## What `normalize` hides, and why that is dangerous
 

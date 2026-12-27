@@ -476,9 +476,12 @@ Golden: upstream `thread.cpp`, `numa.h`.
 <topology>`, and `worker_pool_thread_binding_string()` renders the conditional
 ` with NUMA node thread binding: <split>` suffix on `Using N thread(s)`
 (`thread_allocation_string` in `engine_options.c`). An invalid `NumaPolicy`
-value is refused with upstream's wording verbatim: `NumaPolicy: invalid value
-'<v>', keeping previous config.` — the previous topology stays installed rather
-than the engine degrading to no topology.
+value is refused with `NumaPolicy: invalid value '<v>', keeping previous config.`,
+and the session goes on: the topology and the policy accepted last stay installed
+in `worker_pool.c`, and a later `Threads` binds by them. This is a deliberate
+divergence. Upstream read the refused value back from the option and bound the
+threads by it, and since `bdd7e18ed` it ends the process with a critical error.
+`tools/cases/numarefused.uci` holds this tree's answer.
 
 **The four Syzygy options are live.** `syzygy_option_install` binds the
 `TbMaxCardinality` / `TbProbeFen` / `TbProbeWdlPos` seams in
@@ -616,7 +619,7 @@ The cases in `tools/cases/` (`ls tools/cases/*.uci` counts them) cover the board
 dump, the handshake, malformed input and FEN boundaries, the position parser, the
 `go` grammar and its argument widths, the `go mate` bound, `searchmoves`,
 `nodestime`, the eval trace, perft output, search transcripts, Chess960, `compiler`,
-net swap, hash failure, `ucinewgame`, the rule50 key, and the `help`, unknown-command
+net swap, hash failure, a refused `NumaPolicy`, `ucinewgame`, the rule50 key, and the `help`, unknown-command
 and comment lines. `golden-coverage` holds the set in both directions.
 
 #### normalize(), and what it costs
@@ -684,7 +687,9 @@ than a photograph of fcfish.
 `golden-update` drives FCFISH, so a golden it writes is a self-photograph, and it
 refuses with exit 2 unless `FCFISH_GOLDEN_UPDATE_FROM_FCFISH=1` asks for one on
 purpose. `--write` re-derives from the oracle instead, and is what to reach for in
-place of `golden-update`. **LOCAL** — it needs the oracle build. See
+place of `golden-update`. A case whose first line starts with `# not upstream's: ` is
+reported and left alone: `numarefused` is the only one. **LOCAL** — it needs the
+oracle build. See
 [`../tools/GOLDEN_PROVENANCE.md`](../tools/GOLDEN_PROVENANCE.md).
 
 ### `./build.sh golden-coverage`
