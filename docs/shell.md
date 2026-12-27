@@ -144,11 +144,10 @@ concatenation inserts none.
 `Network replica N:` line per replica**, which upstream emits right after the same
 summary. The count and the shape are
 upstream's; the STATUS deliberately is not. Upstream maps the net system-wide and
-answers `Shared memory.`, while fcfish holds one network in ordinary process memory
-and answers `Local memory.` — one of upstream's own four strings, and the true one
-here until the network registers itself for NUMA replication
-([multithreading.md](multithreading.md)). Matching the byte would assert
-something false about the allocation. When no usable net is loaded,
+answers `Shared memory.`, while fcfish holds its copies, one per NUMA node
+([multithreading.md](multithreading.md)), in ordinary process memory and answers
+`Local memory.` — one of upstream's own four strings, and the true one here.
+Matching the byte would assert something false about the allocation. When no usable net is loaded,
 `engine_nnue_verify()` **terminates** the process instead — upstream's five error
 lines verbatim, from
 the same three sites (nnue/network.cpp:165-187). Those five lines go through the same
