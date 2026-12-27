@@ -165,7 +165,8 @@ mcfish keeps adding its own: their step functions end where mcfish's next
 mcfish appends the next tool it smokes (the roster count is restated), and on the
 tooling page they sit inside the gate
 table, the `parity` list and its gate count, and the CI section. `replay`
-resolves exactly those shapes, recounting the gates from `do_parity`. And a file the pick touched that spells
+resolves exactly those shapes, recounting the gates from `do_parity`. A table row
+this tree rewrote for itself is not one of them and stays a conflict. And a file the pick touched that spells
 `bool`, `true`, `false` or `NULL` with no header behind it — C23 keywords, C17
 macros, and mcfish dropped `<stdbool.h>` as a no-op — gets the header, is rebuilt,
 and the commit body says so. Every other conflict or build failure stops the

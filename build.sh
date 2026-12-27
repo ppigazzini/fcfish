@@ -1854,6 +1854,20 @@ do_tools_smoke() {
   else
     red "  mcfish_port.py: lower no longer emits the C17 spelling"; fails=$((fails + 1))
   fi
+  # Its resolver takes mcfish's rows in a table conflict. A row this tree rewrote must
+  # stop the pick instead, and the fmt row must come through one it does resolve.
+  if PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/upstream python3 -c '
+from mcfish_port import FMT_ROW, gate_table_rows as rows
+old, new, own = "| a | was |\n", "| a | is |\n", "| a | here |\n"
+fmt, theirs = FMT_ROW + " pinned |\n", FMT_ROW + " any |\n"
+assert rows(own, new, old) is None
+assert rows(old + fmt, new + theirs, old + theirs) == new + fmt
+' 2> /dev/null; then
+    printf '  \033[32mok\033[0m    mcfish_port.py leaves a table row of this tree in conflict\n'
+  else
+    red "  mcfish_port.py: a table row of this tree is lost, or the fmt row is"
+    fails=$((fails + 1))
+  fi
 
   # nps_threads.sh: the only axis here that runs more than one thread. Its usage is
   # the contract, and the rule that matters most in it is which column to read -- an

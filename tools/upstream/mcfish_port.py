@@ -439,15 +439,21 @@ def resolve(text: str, fn: Callable[[str, str], str | None]) -> str | None:
 FMT_ROW = "| `fmt` / `fmt-fix` |"
 
 
-def gate_table_rows(ours: str, theirs: str) -> str:
-    """Take mcfish's rows, keeping fcfish's fmt row and appending its Frama-C rows."""
+def gate_table_rows(ours: str, theirs: str, base: str) -> str | None:
+    """Take mcfish's rows, keeping fcfish's fmt row and appending its Frama-C rows.
+
+    BASE is the page the two sides started from. None if this tree changed any other
+    row: mcfish's row would replace it, and nothing would say so.
+    """
     mine = ours.splitlines(keepends=True)
+    if any(r not in base and not r.startswith((*FRAMAC_ROWS, FMT_ROW, PARITY_ROW)) for r in mine):
+        return None
     fmt = next((r for r in mine if r.startswith(FMT_ROW)), None)
     rows = [fmt if fmt and r.startswith(FMT_ROW) else r for r in theirs.splitlines(keepends=True)]
     return "".join(rows) + "".join(r for r in mine if r.startswith(FRAMAC_ROWS) and r not in rows)
 
 
-def tooling_page_shape(ours: str, theirs: str) -> str | None:
+def tooling_page_shape(ours: str, theirs: str, base: str) -> str | None:
     if FRAMAC_PARA in ours:  # the parity list, and the paragraph under it
         if theirs.rstrip().endswith("`tb`.") and "`frama-c`, `eva`, `wp`" not in theirs:
             theirs = theirs.rstrip()[:-1] + ", `frama-c`, `eva`, `wp`.\n"
@@ -455,7 +461,7 @@ def tooling_page_shape(ours: str, theirs: str) -> str | None:
             theirs += ours[ours.index(FRAMAC_PARA) :]
         return theirs
     if all(line.startswith("|") for line in (ours + theirs).splitlines()):  # the gate table
-        return gate_table_rows(ours, theirs)
+        return gate_table_rows(ours, theirs, base)
     if "runs on dispatch" in ours or "**The schedules of" in ours:  # the CI section
         theirs = theirs.replace(
             "runs weekly.\n", "runs on dispatch; its weekly cron is commented out.\n"
@@ -470,7 +476,8 @@ def tooling_page_shape(ours: str, theirs: str) -> str | None:
 
 
 def resolve_tooling_page(path: Path) -> bool:
-    new = resolve(path.read_text(), tooling_page_shape)
+    base = git("show", f":1:{path}", check=False)
+    new = resolve(path.read_text(), lambda o, th: tooling_page_shape(o, th, base))
     if new is None:
         return False
     # Re-count the gates the table says parity runs: neither side's number is
@@ -517,10 +524,11 @@ def resolve_known(path: str) -> bool:
     if path == "docs/tooling-ci.md":
         return resolve_tooling_page(Path(path))
     if re.fullmatch(r"docs/[a-z0-9-]+\.md", path) and path != "docs/index.md":  # its gate table
+        base = git("show", f":1:{path}", check=False)
         new = resolve(
             Path(path).read_text(),
             lambda o, th: (
-                gate_table_rows(o, th)
+                gate_table_rows(o, th, base)
                 if all(line.startswith("|") for line in (o + th).splitlines())
                 else None
             ),
