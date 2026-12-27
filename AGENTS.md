@@ -321,6 +321,17 @@ and every figure in one is mcfish's measurement, not re-taken on this tree.
   so the ray-space pick passed every per-pick gate with an `alignas` and no
   `<stdalign.h>`, and the avx512icl build refused it. Build a tier-gated pick at
   its tier before calling it ported.
+- **Read what the siblings' commits say about the same upstream change first.** The
+  twenty-first sweep (2026-12-27) rode a 36-commit resync. Upstream calls `358d19486`
+  a redundant condition; rfish's port of it names a position where the search
+  differs, and the bench agrees with both. `2146aeb` there is the defect this tree
+  had too: `Threads` and `NumaPolicy` kept the old game's transposition table
+  (`2e881406`). And give a new case a mutant before trusting it: the first one
+  written for `288d1d9fd` passed with the seed it was meant to hold set to zero. In
+  fcfish the replay cannot see the analyser's harnesses: it runs no `eva`, so the
+  pick that merged the two activations passed every per-pick gate while
+  `tools/framac/eva_harness.c` still called the one it deleted. Grep
+  `tools/framac/` for every name a pick removes.
 - **A measurement does not transfer, in any direction.** A win in one language's
   codegen can be flat or negative in another's — zfish's runBack inline won 1.0%
   there and measured FLAT in mcfish. Re-measure or do not take it, and search the
