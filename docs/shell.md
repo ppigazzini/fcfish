@@ -226,7 +226,7 @@ is why `strtok` is usable at all.
 | --- | --- |
 | `uci` | Print `id name`, `id author`, the option lines, then `uciok`. |
 | `isready` | Print `readyok`. |
-| `ucinewgame` | Clear the transposition table, the history block and the tablebase mapping. It does **not** touch the position: upstream's `Engine::search_clear` clears search state only, so a GUI that sends `ucinewgame` between `position` and `go` keeps the board it set. |
+| `ucinewgame` | Re-map the tablebases, then clear the transposition table and the history block, unless no search ran since they were last cleared. It does **not** touch the position: upstream's `Engine::search_clear` clears search state only, so a GUI that sends `ucinewgame` between `position` and `go` keeps the board it set. |
 | `position` | `startpos` or `fen <fields>`, then any remaining tokens as moves. Anything else — including a bare `position` — returns without touching the board. |
 | `go` | Emit the processor/thread `info string` lines, parse limits, emit the net-status line, hand the search to worker 0's thread, and return; the search emits its own `info` and `bestmove` lines through the sink. A perft is chosen after the whole line is parsed and on the VALUE of `perft`, so `go perft 0` is an ordinary search. |
 | `setoption` | `setoption name <NAME> [value <VALUE>]`; see the table below. |
@@ -279,11 +279,9 @@ draws that line. The unit tests reach the search through the synchronous
 `search_go`, which is `search_go_start` immediately followed by `search_wait`; the
 bench calls `search_wait` itself after each `CommandRunner.go`.
 
-`ucinewgame` reaches `search_clear`, which is where the history block is cleared —
-upstream clears it in `ThreadPool::clear`, which `ucinewgame` reaches and a `go`
-never does. A search that starts from a blank history searches a different tree than
-upstream's.
-See [engine-search.md](engine-search.md).
+`ucinewgame` reaches `search_new_game`, which clears the history block; a `go` never
+does. A search that starts from a blank history searches a different tree than
+upstream's. See [engine-search.md](engine-search.md).
 
 ### position
 
@@ -451,7 +449,7 @@ What differs is whether anything reads the value.
 | `NumaPolicy` | the thread pool | **Live.** Chooses the NUMA topology the worker set binds under. See below. |
 | `Threads` | the thread pool | **Live.** Rebuilds the worker set. See below. |
 | `Hash` | `tt_resize` | A failed allocation is **fatal** wherever the resize is reached from, as upstream's is (`tt.cpp:193`): `on_hash` and `engine_init` both print `Failed to allocate <N>MB for transposition table.` on stderr and exit 1. `tt_resize` leaves the one-cluster fallback installed, so continuing would mean answering UCI with every probe colliding in a single cluster: a silently much weaker engine rather than a broken one. |
-| `Clear Hash` | `tt_clear` + `search_clear` + `syzygy_option_reinit` | The same three calls `ucinewgame` runs, which is what upstream's button does: both reach `Engine::search_clear`. |
+| `Clear Hash` | `search_new_game` | What `ucinewgame` runs, as upstream's button does. It clears nothing when no search ran since the last clear, and `Threads` and `Hash` then do nothing at the value they already have. |
 | `Ponder` | the time manager | Read through the option seam by `search_tm_init`. |
 | `MultiPV` | the search | `search_id_state_init` and `search_emit_pv`. |
 | `Skill Level` | the search | `search_skill_level`; below 20 it enables the handicapped move pick. |
