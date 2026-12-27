@@ -221,17 +221,21 @@ static void check_leaper_attacks(void) {
     (void) attacks_bb(KING, s, occ);
 }
 
-// The NNUE clipped ReLU quantizes an accumulator row: out[i] = clamp(in[i] >> shift, 0,
-// 127). The clamp holds every output inside [0, 127] whatever the lane carries -- the
-// network's uint8 activation invariant -- which the assertion proves; the 0-alarm result
-// proves the 32-lane read and write stay in bounds and the shift amount is valid. Run at
-// a real caller shift (7); the input lanes range over the full int32.
-static void check_clipped_relu(void) {
+// The NNUE activations quantize a layer's output: out[i] = clamp(in[i] >> shift, 0, 127)
+// and sqr_out[i] = min(127, (x * x) >> (2 * shift + 7)). The clamp holds every ReLU output
+// inside [0, 127] whatever the lane carries -- the network's uint8 activation invariant --
+// which the assertion proves; the 0-alarm result proves the 32-lane reads and writes stay
+// in bounds, the square stays inside int32 and both shift amounts are valid. Eva takes the
+// square's factors as unrelated, cannot tell that it is never negative, and so has no
+// bound for sqr_out. Run at a real caller shift (7); the input lanes range over the full
+// int32.
+static void check_clipped_relus(void) {
     int32_t in[32];
     for (int i = 0; i < 32; i++)
         in[i] = Frama_C_interval(-2000000000, 2000000000);
+    uint8_t sqr_out[32];
     uint8_t out[32];
-    nnue_clipped_relu_32(7, in, out);
+    nnue_clipped_relus_32(7, in, sqr_out, out);
     //@ assert relu_bounded: \forall integer k; 0 <= k < 32 ==> out[k] <= 127;
 }
 
@@ -248,6 +252,6 @@ int eva_main(void) {
     check_symmetries();
     check_relative_rank();
     check_leaper_attacks();
-    check_clipped_relu();
+    check_clipped_relus();
     return 0;
 }
