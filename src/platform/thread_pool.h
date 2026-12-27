@@ -84,7 +84,7 @@ void thread_pool_init(ThreadPool *pool);
 __attribute__((warn_unused_result)) bool thread_pool_set(ThreadPool *pool,
                                                          size_t count,
                                                          const ThreadBuilder *builder,
-                                                         const NumaReplicationContext *numa_ctx,
+                                                         const NumaConfig *numa,
                                                          const size_t *bind_nodes);
 
 // Wait for every in-flight job, then join and free every thread. Idempotent, and safe on a
@@ -120,7 +120,7 @@ void thread_pool_set_increase_depth(ThreadPool *pool, bool value);
 // single-threaded path takes the same shape on every host.
 __attribute__((warn_unused_result)) bool
 thread_pool_reconfigure(ThreadPool *pool,
-                        const NumaReplicationContext *numa_ctx,
+                        const NumaConfig *numa,
                         size_t requested,
                         NumaPolicyMode policy,
                         const ThreadBuilder *builder,

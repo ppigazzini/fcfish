@@ -57,7 +57,7 @@ returns immediately too.
 | [`thread.c`](../src/platform/thread.c) | one OS thread and its idle-loop handshake |
 | [`thread_pool.c`](../src/platform/thread_pool.c) | the worker pool, the shared stop flag, the NUMA binding plan |
 | [`numa.c`](../src/platform/numa.c) | the topology model and thread distribution |
-| [`numa_replication.c`](../src/platform/numa_replication.c) | the `NumaReplicationContext`: the config it installs, the replication registry, and `numa_execute_on_node` |
+| [`numa_policy.c`](../src/platform/numa_policy.c) | the policy switches that replace the live topology, and `numa_execute_on_node` |
 | [`memory.c`](../src/platform/memory.c) | large-page aligned allocation and the page-allocator seam |
 | [`../src/engine/state/`](../src/engine/state) | the per-worker `SearchWorker` block and its construction |
 | [`worker_pool.c`](../src/platform/worker_pool.c) | the worker set, the shared banks, the counter sums |
@@ -308,7 +308,7 @@ The decisions the wiring rests on, in the order their dependencies force:
 4. The node and tb-hit sums and the `best_move_changes` collection route through
    `pool_source.h`, which answers with thread 0's own values at `Threads 1`; the
    thread vote reaches the set through the `WorkerSet` seam.
-5. `NumaPolicy` dispatches to `numa_context_set_system` / `_hardware` / `_none` /
+5. `NumaPolicy` dispatches to `numa_set_system` / `_hardware` / `_none` /
    `_from_string`, and is refused rather than degraded when it names no node.
 
 ## The gates
