@@ -124,7 +124,7 @@ node its worker will run on (see *What is missing*).
 | the history tables | `w->hist` |
 | the NNUE accumulator, refresh cache and ply counter | `w->eval_arena`, an opaque `EvalArena` |
 | the time manager and the carried-over scores | `w->manager`, thread 0's only |
-| `calls_cnt`, `stop_on_ponderhit`, `ponder` | `w->manager` |
+| `stop_on_ponderhit`, `ponder` | `w->manager` |
 
 **A sibling has no `SearchManager` and that is the whole of the difference.**
 Upstream hands it a null manager pointer and so does this tree: `w->manager` is

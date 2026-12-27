@@ -377,11 +377,11 @@ outside it is unwired, not deferred:
   reads. The zero-returning defaults in `search_common.c` are the headless fallback
   for the engine zone linked without a shell, not what the binary runs on.
 - **`go nodes N` matches upstream exactly**, and rests on two behaviours: the
-  time-check counter persists across `go` (between searches upstream resets it
-  only in `ThreadPool::clear`), and a no-legal-move root still bumps the TT
-  generation (upstream runs `tt.new_search()` before its `rootMoves.empty()`
-  check). `bench <tt> 1 <N> default nodes` equals the golden's total at every N
-  tested, including the full 51-position suite at N=100000.
+  time-check counter starts every `go` at zero, so the first node checks the limits,
+  and a no-legal-move root still bumps the TT generation (upstream runs
+  `tt.new_search()` before its `rootMoves.empty()` check). `bench <tt> 1 <N>
+  default nodes` equals the golden's total at every N tested, including the
+  full 51-position suite at N=100000.
 
 The bench signature in `tools/signature.golden` is **upstream's number**, and
 fcfish currently produces it — matching Stockfish at
