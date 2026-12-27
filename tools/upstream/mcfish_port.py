@@ -709,9 +709,11 @@ def gate(mirror: str) -> tuple[list[str], list[str]]:
 
     if any(f.endswith(".md") or f.startswith("tools/docs_") for f in changed):
         out = step("docs-lint", ["./build.sh", "docs-lint"], STOP_DOCS)
-        dl = re.search(r"docs-lint passed \([^)]*\)", out)
+        dl = re.search(r"docs-lint passed \((\d+) files, (\d+) backticked path claims", out)
         lines.append(
-            f"./build.sh docs-lint    {dl.group(0) if dl else 'docs-lint passed'}   (exit 0)"
+            f"./build.sh docs-lint    passed, {dl[1]} files, {dl[2]} path claims (exit 0)"
+            if dl
+            else "./build.sh docs-lint    passed                          (exit 0)"
         )
         if Path("tools/docs_cite.sh").exists():
             out = step("cite-check", ["./build.sh", "cite-check"], STOP_DOCS)
