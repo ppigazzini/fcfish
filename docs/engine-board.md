@@ -182,7 +182,7 @@ the 512-byte `RankAttacks` — against upstream's 2.5 KiB. The magic path's is
 Five upstream sites take the dual call: `update_piece_threats` (`position.cpp:1253`),
 `set_extra_bitboards` (`:564`), `attackers_to` (`:749`), `gives_check`'s en-passant
 case (`:857`) and `see_ge`'s queen branch (`:1535`). Their counterparts here are
-`threats_update_piece_ray` / `threats_update_piece_no_ray`, `set_extra_bitboards`,
+`threats_update_piece_ray` / `threats_update_piece_no_ray_at`, `set_extra_bitboards`,
 `pos_attackers_to_occ`, `pos_gives_check` and `see_ge`, plus `swap_piece`, which
 takes one dual lookup for both of its scans where upstream's pays one per scan.
 `see_ge`'s pawn and bishop branches uncover diagonals alone and its rook branch

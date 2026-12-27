@@ -12,10 +12,6 @@ struct StateList {
     size_t capacity;
 };
 
-struct PendingStateStorage {
-    StateList *list;  // NULL once moved out
-};
-
 // Append one zeroed StateInfo. Free the record if the vector growth fails, since
 // it is not tracked yet and destroy would not see it.
 static StateInfo *append_block(StateList *list) {
@@ -71,54 +67,3 @@ StateInfo *state_list_reset(StateList *list) {
 }
 
 StateInfo *state_list_push(StateList *list) { return append_block(list); }
-
-StateInfo *state_list_back(const StateList *list) { return list->blocks[list->len - 1]; }
-
-bool state_list_has_states(const StateList *list) { return list->len != 0; }
-
-size_t state_list_len(const StateList *list) { return list->len; }
-
-PendingStateStorage *pending_states_create(void) {
-    PendingStateStorage *const storage = calloc(1, sizeof(PendingStateStorage));
-    if (storage == NULL)
-        return NULL;
-
-    storage->list = state_list_create();
-    if (storage->list == NULL) {
-        free(storage);
-        return NULL;
-    }
-    return storage;
-}
-
-void pending_states_destroy(PendingStateStorage *storage) {
-    if (storage == NULL)
-        return;
-
-    state_list_destroy(storage->list);
-    free(storage);
-}
-
-StateInfo *pending_states_reset(PendingStateStorage *storage) {
-    if (storage->list == NULL) {
-        storage->list = state_list_create();
-        if (storage->list == NULL)
-            return NULL;
-        return state_list_back(storage->list);
-    }
-    return state_list_reset(storage->list);
-}
-
-StateInfo *pending_states_push(PendingStateStorage *storage) {
-    return storage->list ? state_list_push(storage->list) : NULL;
-}
-
-bool pending_states_has_states(const PendingStateStorage *storage) {
-    return storage->list != NULL && state_list_has_states(storage->list);
-}
-
-StateList *pending_states_move_out(PendingStateStorage *storage) {
-    StateList *const list = storage->list;
-    storage->list = NULL;
-    return list;
-}

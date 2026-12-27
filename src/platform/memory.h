@@ -23,15 +23,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Return SIZE bytes aligned to ALIGNMENT, or NULL. ALIGNMENT must be a power of two
-// and a multiple of sizeof(void *). The block is uninitialised. This is upstream's
-// std_aligned_alloc, kept as the small-block surface; the large-block ones below no
-// longer route through it.
-__attribute__((warn_unused_result)) void *std_aligned_alloc(size_t alignment, size_t size);
-
-// Release a block from std_aligned_alloc. A NULL is a no-op.
-void std_aligned_free(void *ptr);
-
 // Return an UNINITIALISED, 2 MiB-aligned block of at least ALLOC_SIZE bytes, or NULL.
 // The size is rounded up to a whole number of 2 MiB pages, so the block may be larger
 // than requested; callers must not assume the rounding away.
@@ -64,11 +55,5 @@ void page_free(void *ptr);
 // `parity`. That was measured with a no-op `page_free`, not assumed. A caller that
 // allocates and frees in a bounded scope can assert this number came back.
 __attribute__((warn_unused_result)) uint64_t memory_live_mappings(void);
-
-// Install a replacement page allocator. Register the pair together or not at all: the
-// default free knows only the default alloc's block header. Pass NULL for either to
-// restore the default. Call this before any page_alloc, never between an alloc and its
-// free.
-void page_alloc_set(void *(*alloc_fn)(size_t size), void (*free_fn)(void *ptr));
 
 #endif  // FCFISH_MEMORY_H

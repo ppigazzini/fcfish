@@ -30,7 +30,4 @@ void syzygy_option_reinit(void);
 // (ucioption.cpp:168) does.
 __attribute__((warn_unused_result)) bool syzygy_option_set(const char *name, const char *value);
 
-// Print the four `option name ...` lines of the `uci` handshake.
-void syzygy_option_print(void);
-
 #endif  // FCFISH_SYZYGY_OPTION_H

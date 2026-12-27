@@ -285,18 +285,6 @@ a wider accumulator would move the ties and hand a different node to a thread.
   its worker runs on. Upstream builds the `Worker` inside the bound thread's job
   (`thread.cpp:74`). On a single-node host nothing differs; on a multi-node one every
   worker off the caller's node reads its own tables across the interconnect.
-- **`numa_config_string` has no caller.** It renders the process affinity mask
-  rather than the bound topology, which is not what `Available processors: …`
-  reports — that is `numa_config_to_string` through
-  `worker_pool_numa_config_string` above. It is superseded rather than merely
-  unwired; nothing should come to call it.
-- **`page_alloc_set` has no unit test.** `test_page_allocator` covers the two
-  allocator surfaces and the mapping count (platform.md), but not the hook
-  that replaces them. The `eva` gate separately proves `memory.c`'s
-  `posix_memalign` call runtime-safe (see [frama-c.md](frama-c.md)); every
-  non-empty large block is mapped, and the mapping is not Eva-provable (the
-  kernel does not model the syscall's returned pointer as valid), which is the
-  half `test_page_allocator` holds instead.
 - **No unit test builds a worker set above one worker.** The unit suite's
   searches run on `worker_set.c`'s one-worker default, which constructs a single
   `SearchWorker`; the pool churn test covers `thread.c` / `thread_pool.c` /

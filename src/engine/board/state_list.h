@@ -47,36 +47,4 @@ StateInfo *state_list_reset(StateList *list);
 // leaving the list unchanged.
 __attribute__((warn_unused_result)) StateInfo *state_list_push(StateList *list);
 
-// Return the address of the most recently appended StateInfo. Undefined on an
-// empty list, which only a moved-out list can be.
-StateInfo *state_list_back(const StateList *list);
-
-bool state_list_has_states(const StateList *list);
-size_t state_list_len(const StateList *list);
-
-// Hold a StateList with MOVE semantics: `pending_states_move_out` hands ownership
-// to the search and NULLs the wrapper, so a later destroy frees nothing. This is
-// the handoff the `position` command relies on — the chain is built before the
-// search starts and must outlive the builder.
-typedef struct PendingStateStorage PendingStateStorage;
-
-__attribute__((warn_unused_result)) PendingStateStorage *pending_states_create(void);
-
-// Free the wrapper, and the list it still owns if it was never moved out. Accept NULL.
-void pending_states_destroy(PendingStateStorage *storage);
-
-// Drop to a single fresh root and return its address. Re-create the list if it was
-// moved out. Return NULL on failure.
-__attribute__((warn_unused_result)) StateInfo *pending_states_reset(PendingStateStorage *storage);
-
-// Append one StateInfo. Return NULL on failure, or if the list was moved out.
-__attribute__((warn_unused_result)) StateInfo *pending_states_push(PendingStateStorage *storage);
-
-bool pending_states_has_states(const PendingStateStorage *storage);
-
-// Transfer the list to the caller and null the wrapper. Return NULL if it was
-// already moved out. The caller becomes responsible for `state_list_destroy`.
-__attribute__((warn_unused_result)) StateList *
-pending_states_move_out(PendingStateStorage *storage);
-
 #endif  // FCFISH_STATE_LIST_H
