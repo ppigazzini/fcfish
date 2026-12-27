@@ -81,7 +81,7 @@ pointer, the host registers an implementation before the first search.
 and the middle one is the one that gets missed:
 
 - the engine zone declares the pointer;
-- **every** reader in the zone goes through it. `timeman.c` reads `TimeNowMs`, not
+- **every** reader in the zone goes through it. `check_time` reads `TimeNowMs`, not
   `now_ms`. One direct call anywhere in `engine/` keeps the dependency whole,
   however complete the seam looks;
 - the **host** registers the implementation. `uci_loop` registers the output
