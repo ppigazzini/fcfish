@@ -106,11 +106,9 @@ Teardown order is a contract: **join the idle loop first**, so no thread can
 touch `worker` afterwards, and only then hand the attached block back to whoever
 built it.
 
-Binding happens *on the thread itself*, before its worker is built — but
-`thread_pool_set` calls the builder on its own calling thread, not on the bound one, so
-the worker's pages are first-touched on the caller's node. Upstream allocates its
-`Worker` inside the thread's own job, after the bind (`thread.cpp:74`). That gap is
-open; see below.
+Binding and building are one job *on the thread itself*, in that order, so the
+worker's one allocation is first-touched on the node that will own it. The unit
+suite holds the thread, which is what a single-node host can check.
 
 ## Shared vs per-worker state
 
@@ -278,13 +276,6 @@ a wider accumulator would move the ties and hand a different node to a thread.
   change re-partitions the threads without re-replicating any weights. On a
   single-node host that is the whole of the difference; on a multi-node one every
   worker reads the net from the node that loaded it.
-- **A worker's pages land on the wrong node.** `thread_pool_set` binds each thread
-  and then calls the builder (`builder_build`, `worker_pool.c`) on its own calling
-  thread, so every `SearchWorker` block — megabytes of history tables — is
-  first-touched on the node of whichever thread asked for the pool, not on the node
-  its worker runs on. Upstream builds the `Worker` inside the bound thread's job
-  (`thread.cpp:74`). On a single-node host nothing differs; on a multi-node one every
-  worker off the caller's node reads its own tables across the interconnect.
 - **No unit test builds a worker set above one worker.** The unit suite's
   searches run on `worker_set.c`'s one-worker default, which constructs a single
   `SearchWorker`; the pool churn test covers `thread.c` / `thread_pool.c` /
